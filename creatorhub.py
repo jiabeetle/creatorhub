@@ -75,15 +75,48 @@ def ensure_config() -> None:
     log("已生成 config.yaml（后续可在网页设置中调整常用配置）")
 
 
+def venv_is_usable(python: Path) -> bool:
+    """确认虚拟环境里 python 和 pip 都能用；半成品 .venv 不能被当成有效环境。"""
+    if not python.exists():
+        return False
+    probe = subprocess.run(
+        [str(python), "-c", "import pip"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return probe.returncode == 0
+
+
 def ensure_venv() -> Path:
     python = venv_python()
-    if python.exists():
+    if venv_is_usable(python):
         return python
+    if VENV_DIR.exists():
+        log("检测到不完整或损坏的 .venv，正在删除后重建")
+        shutil.rmtree(VENV_DIR, ignore_errors=True)
     ensure_supported_python()
     log("首次运行：正在创建隔离的 Python 环境 .venv")
-    run([sys.executable, "-m", "venv", VENV_DIR])
+    try:
+        run([sys.executable, "-m", "venv", VENV_DIR])
+    except subprocess.CalledProcessError:
+        # venv 失败时仍可能留下目录和 lib64 符号链接，不清理会导致下次报 File exists。
+        shutil.rmtree(VENV_DIR, ignore_errors=True)
+        log("提示：Ubuntu/Debian 需先安装 python3-venv（如 sudo apt install python3.14-venv）")
+        raise
     if not python.exists():
+        shutil.rmtree(VENV_DIR, ignore_errors=True)
         raise RuntimeError(f"虚拟环境创建失败：未找到 {python}")
+    if not venv_is_usable(python):
+        log("虚拟环境缺少 pip，正在尝试用 ensurepip 修复")
+        try:
+            run([python, "-m", "ensurepip", "--upgrade"])
+        except subprocess.CalledProcessError:
+            shutil.rmtree(VENV_DIR, ignore_errors=True)
+            log("提示：Ubuntu/Debian 需先安装 python3-venv（如 sudo apt install python3.14-venv）")
+            raise
+    if not venv_is_usable(python):
+        shutil.rmtree(VENV_DIR, ignore_errors=True)
+        raise RuntimeError("虚拟环境创建后仍缺少 pip，请检查 python3-venv 是否已安装")
     return python
 
 
