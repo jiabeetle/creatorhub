@@ -10,6 +10,7 @@ from app.browser.channels_fetcher import fetch_channels_works
 from app.browser.fetcher import fetch_videos
 from app.browser.hub_common import _bili_cookie_str, _facebook_cookie_str, _first, _ig_cookie_str, _num, _rednote_cookie_str, _self_profile_link, _twitter_cookie_str, _youtube_cookie_str
 from app.browser.ks_fetcher import fetch_ks_self_profile, fetch_ks_videos
+from app.browser.backends import is_external_browser_target
 from app.browser.manager import BrowserManager
 from app.browser.rednote_fetcher import fetch_rednote_notes
 from app.browser.xhs_fetcher import fetch_xhs_notes
@@ -382,7 +383,7 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
             from app.platforms.twitter import TwitterClient, parse_twitter_creator_work
             from app.browser.twitter_fetcher import fetch_twitter_self_profile, fetch_twitter_user_tweets
             force_browser = (
-                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
+                is_external_browser_target(mgr, identity)
                 or str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
             )
             cookie_s = "" if force_browser else await _twitter_cookie_str(mgr, identity)

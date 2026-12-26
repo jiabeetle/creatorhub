@@ -11,6 +11,7 @@ import json
 from sqlmodel import select
 import inspect
 
+from app.browser.backends import is_external_browser_target
 from app.account_lifecycle import AccountUnavailableError
 from app.db import get_session
 from app.engine.monitor_helpers import (
@@ -181,8 +182,8 @@ class PublishJobMixin:
         if pf == "rednote":
             return self._rednote_publish_mode() == "api"
         if pf == "xhs":
-            is_adspower = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "adspower"
-            return (not is_adspower) and acc.identity_mode != "native" and self._xhs_publish_mode() == "api"
+            is_external = is_external_browser_target(getattr(self, "browser", None), acc)
+            return (not is_external) and acc.identity_mode != "native" and self._xhs_publish_mode() == "api"
         return False
 
     @staticmethod
@@ -575,7 +576,7 @@ class PublishJobMixin:
                 return {"ok": False, "error": decision.reason}
             # 发布用创作平台态;一次扫码已把创作 cookie 并入 storage_state,故回退它
             state = acc.creator_storage_state or acc.storage_state or ""
-            is_adspower = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "adspower"
+            is_adspower = is_external_browser_target(self.browser, acc)
             native_mode = (acc.identity_mode == "native") or is_adspower
             identity = (None if dy_publish_transport and
                         dy_publish_transport["effective_mode"] == "unavailable"

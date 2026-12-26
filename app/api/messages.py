@@ -12,6 +12,7 @@ from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.browser import fetch_dm_conversations, fetch_dm_history
+from app.browser.backends import is_external_browser_target
 from app.db import get_session
 from app.models import DmAutoReplyRule, DmConversation, DmMessage, DmMonitorState, DouyinAccount
 from app.platforms.douyin import DouyinClient, cookie_from_state as douyin_cookie_from_state
@@ -175,7 +176,7 @@ async def sync_dm(account_id: int, async_mode: bool = False):
                 tw_force_browser = (
                     identity is not None
                     and (
-                        str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
+                        is_external_browser_target(app_runtime.browser, identity)
                         or (
                             bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
                             and str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
@@ -574,7 +575,7 @@ async def fetch_dm_conversation_history(account_id: int, conv_id: str,
             platform == "twitter"
             and identity is not None
             and (
-                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
+                is_external_browser_target(app_runtime.browser, identity)
                 or (
                     bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
                     and str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"

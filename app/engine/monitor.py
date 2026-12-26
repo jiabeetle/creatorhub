@@ -12,6 +12,7 @@ import time
 from sqlalchemy import or_
 from sqlmodel import select
 
+from app.browser.backends import is_external_browser_target
 from app.account_lifecycle import AccountUnavailableError
 from app.browser import BrowserManager
 from app.config import Config
@@ -121,14 +122,7 @@ class MonitorEngine(
         if self.cfg.engine.xhs_read_mode == "browser":
             return True
         if identity_or_account is not None:
-            resolver = getattr(self.browser, "effective_browser_backend", None)
-            if callable(resolver):
-                try:
-                    if resolver(identity_or_account) == "adspower":
-                        return True
-                except Exception:
-                    pass
-            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
+            if is_external_browser_target(self.browser, identity_or_account):
                 return True
             if (
                 bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
@@ -138,7 +132,7 @@ class MonitorEngine(
         return False
 
     def _xhs_effective_read_mode(self, identity_or_account=None) -> str:
-        """解析小红书实际读取模式(hybrid/api/browser)；发布主号与 AdsPower 账号强制走浏览器。"""
+        """解析小红书实际读取模式(hybrid/api/browser)；发布主号与外部指纹浏览器账号强制走浏览器。"""
         if self._xhs_browser_reads_enabled(identity_or_account):
             return "browser"
         configured = str(getattr(self.cfg.engine, "xhs_read_mode", "hybrid") or "hybrid").strip().lower()
@@ -149,19 +143,12 @@ class MonitorEngine(
         return configured
 
     def _rednote_effective_read_mode(self, identity_or_account=None) -> str:
-        """解析海外小红书实际读取模式(hybrid/api/browser)；发布主号与 AdsPower 账号强制走浏览器。"""
+        """解析海外小红书实际读取模式(hybrid/api/browser)；发布主号与外部指纹浏览器账号强制走浏览器。"""
         configured = str(getattr(self.cfg.engine, "rednote_read_mode", "hybrid") or "hybrid").strip().lower()
         if configured not in {"hybrid", "api", "browser"}:
             configured = "hybrid"
         if identity_or_account is not None and callable(getattr(self.browser, "visible_page", None)):
-            resolver = getattr(self.browser, "effective_browser_backend", None)
-            if callable(resolver):
-                try:
-                    if resolver(identity_or_account) == "adspower":
-                        return "browser"
-                except Exception:
-                    pass
-            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
+            if is_external_browser_target(self.browser, identity_or_account):
                 return "browser"
             if (
                 bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
@@ -171,19 +158,12 @@ class MonitorEngine(
         return configured
 
     def _twitter_effective_read_mode(self, identity_or_account=None) -> str:
-        """解析 X (Twitter) 实际读取模式；发布主号与 AdsPower 账号默认走隔离浏览器，避免与裸 HTTP 混跑。"""
+        """解析 X (Twitter) 实际读取模式；发布主号与外部指纹浏览器账号默认走隔离浏览器，避免与裸 HTTP 混跑。"""
         configured = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").strip().lower()
         if configured not in {"hybrid", "api", "browser"}:
             configured = "hybrid"
         if identity_or_account is not None and self.browser is not None:
-            resolver = getattr(self.browser, "effective_browser_backend", None)
-            if callable(resolver):
-                try:
-                    if resolver(identity_or_account) == "adspower":
-                        return "browser"
-                except Exception:
-                    pass
-            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
+            if is_external_browser_target(self.browser, identity_or_account):
                 return "browser"
             if (
                 bool(getattr(self.cfg.engine, "twitter_publish_role_force_browser", True))

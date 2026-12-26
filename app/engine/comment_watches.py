@@ -8,6 +8,7 @@ import time
 
 from sqlmodel import select
 
+from app.browser.backends import is_external_browser_target
 from app.account_lifecycle import AccountUnavailableError
 from app.browser import fetch_channels_comments, fetch_channels_works, fetch_comments, fetch_creator_comments, fetch_ks_comments, fetch_ks_videos, fetch_videos
 from app.browser.tiktok_fetcher import fetch_tiktok_comments, fetch_tiktok_profile_works
@@ -629,17 +630,10 @@ class CommentWatchMixin:
 
         is_adspower_watch = (
             identity is not None
-            and not proxy
-            and (
-                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
-                or (
-                    callable(getattr(self.browser, "effective_browser_backend", None))
-                    and self.browser.effective_browser_backend(identity) == "adspower"
-                )
-            )
+            and is_external_browser_target(self.browser, identity)
         )
         # 公开抖音读取可复用一个带 Cookie 的 Web API 会话；创作中心仍由
-        # 浏览器处理。没有登录态时 hybrid 继续允许匿名浏览器回退。AdsPower 账号强制走浏览器代理。
+        # 浏览器处理。没有登录态时 hybrid 继续允许匿名浏览器回退。外部指纹浏览器账号强制走浏览器通道。
         api_client = None
         if (platform == "douyin" and mode == "public" and not is_adspower_watch
                 and self.cfg.engine.douyin_read_mode in {"api", "hybrid"}):
@@ -1558,14 +1552,7 @@ class CommentWatchMixin:
         known, _, _ = self._load_work_known_and_watermark(watch_id, aweme_id)
         is_adspower_tk = (
             identity is not None
-            and not proxy
-            and (
-                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
-                or (
-                    callable(getattr(self.browser, "effective_browser_backend", None))
-                    and self.browser.effective_browser_backend(identity) == "adspower"
-                )
-            )
+            and is_external_browser_target(self.browser, identity)
         )
         mode = (
             "browser"
@@ -1615,14 +1602,7 @@ class CommentWatchMixin:
         settings = self._comment_watch_settings(watch_id)
         is_adspower_tk = (
             identity is not None
-            and not proxy
-            and (
-                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
-                or (
-                    callable(getattr(self.browser, "effective_browser_backend", None))
-                    and self.browser.effective_browser_backend(identity) == "adspower"
-                )
-            )
+            and is_external_browser_target(self.browser, identity)
         )
         mode = (
             "browser"

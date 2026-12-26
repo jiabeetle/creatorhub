@@ -13,6 +13,7 @@ from app.browser.human_interaction import (
     human_click_first,
     human_wait,
 )
+from app.browser.backends import is_external_browser_backend
 from app.browser.identity import Identity
 from app.browser.login_common import (
     _LOGIN_COOKIES,
@@ -26,18 +27,19 @@ from app.browser.manager import BrowserManager
 from app.browser.storage_state import capture_context_storage_state
 
 
-def _is_adspower_identity(mgr: BrowserManager, identity: Identity) -> bool:
+def _is_external_identity(mgr: BrowserManager, identity: Identity) -> bool:
     resolver = getattr(mgr, "effective_browser_backend", None)
     if callable(resolver):
         try:
-            return str(resolver(identity) or "").strip().lower() == "adspower"
+            return is_external_browser_backend(resolver(identity))
         except Exception:
             pass
-    return str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
+    return is_external_browser_backend(
+        getattr(identity, "browser_backend", ""))
 
 
 async def _acquire_login_page(mgr: BrowserManager, identity: Identity, ctx):
-    """获取登录工作标签页：优先复用空白起始页并保护 AdsPower 用户原有标签页。"""
+    """获取登录工作标签页：优先复用空白起始页并保护外部指纹浏览器用户原有标签页。"""
     acquirer = getattr(mgr, "acquire_headed_page", None)
     if callable(acquirer):
         return await acquirer(ctx, identity, reuse_task_page=True)
@@ -54,9 +56,9 @@ async def _close_login_context(
 ) -> None:
     """Close a headed login context through BrowserManager so locks and relays are released.
 
-    AdsPower 登录成功时保留当前常驻 CDP 会话交给后续 ``rebind_context`` 与浏览器资料补全无缝接管，
-    避免刚调用 ``/browser/stop`` 关窗 50ms 后又立即 ``/browser/start`` 引发“环境正在关闭中”冲突或窗口闪退重开；
-    且对 AdsPower 永不直接调用裸 ``ctx.close()``，防止误关用户手动打开环境中的原有标签页。
+    AdsPower / ShardBrowser 登录成功时保留当前常驻 CDP 会话交给后续 ``rebind_context`` 与浏览器资料补全无缝接管，
+    避免刚关窗 50ms 后又立即启动引发“环境正在关闭中”冲突或窗口闪退重开；
+    且对外部指纹浏览器永不直接调用裸 ``ctx.close()``，防止误关用户手动打开环境中的原有标签页。
     """
     if logged:
         identity.login_abort_reason = ""
@@ -74,8 +76,8 @@ async def _close_login_context(
             except Exception:
                 closed = True
         identity.login_abort_reason = "closed" if closed else "timeout"
-    is_adspower = _is_adspower_identity(mgr, identity)
-    if is_adspower and logged:
+    is_external = _is_external_identity(mgr, identity)
+    if is_external and logged:
         return
     closer = getattr(mgr, "close_context", None)
     if callable(closer):
@@ -83,7 +85,7 @@ async def _close_login_context(
             await closer(identity.key)
         except Exception:
             pass
-    if not is_adspower:
+    if not is_external:
         try:
             await ctx.close()
         except Exception:

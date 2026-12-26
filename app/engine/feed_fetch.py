@@ -6,6 +6,7 @@ import json
 import logging
 from typing import Any, Optional
 
+from app.browser.backends import is_external_browser_target
 from app.browser import (
     fetch_bili_home_feed,
     fetch_douyin_home_feed,
@@ -390,17 +391,7 @@ def _medias_to_json(medias: Any) -> str:
 def _uses_external_or_forced_browser(engine, account: DouyinAccount | None) -> bool:
     if account is None:
         return False
-    backend = str(getattr(account, "browser_backend", "") or "").strip().lower()
-    if backend == "adspower":
-        return True
-    resolver = getattr(engine.browser, "effective_browser_backend", None)
-    if callable(resolver):
-        try:
-            if resolver(account) == "adspower":
-                return True
-        except Exception:
-            pass
-    return False
+    return is_external_browser_target(getattr(engine, "browser", None), account)
 
 
 def _canonical_url(platform: str, item_id: str, source_url: str = "", author_unique_id: str = "") -> str:

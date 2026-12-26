@@ -18,7 +18,7 @@ from sqlmodel import select
 from app import runtime as app_runtime
 from app.api.accounts import _clean_account_tags, _parse_account_tags
 from app.api.publishing import PublishIn, _publish_dict, block_reason, preflight_report, prepare_publish
-from app.browser.backends import ACCOUNT_BROWSER_BACKENDS, LOCAL_BACKEND
+from app.browser.backends import ACCOUNT_BROWSER_BACKENDS, EXTERNAL_PROXY_BACKENDS, LOCAL_BACKEND, is_external_browser_backend
 from app.browser.manager import normalize_proxy
 from app.profiles import assign_proxy_from_pool, inspect_account_proxy_risk, resolve_pool_proxy_row
 from app.db import get_session
@@ -209,7 +209,7 @@ def _account_health_state(
         return "risk"
     if same_platform_shared_proxy:
         return "shared_proxy"
-    if str(acc.browser_backend or "").strip().lower() == "adspower":
+    if str(acc.browser_backend or "").strip().lower() in EXTERNAL_PROXY_BACKENDS:
         return "healthy"
     if not acc.proxy and (
         acc.platform in {"tiktok", "rednote", "instagram", "twitter", "facebook", "youtube"}
@@ -779,7 +779,7 @@ async def list_matrix_accounts(platform: str = ""):
                 "cross_platform_shared": cross_pf_shared,
                 "proxy_warnings": (
                     []
-                    if str(acc.browser_backend or "").strip().lower() == "adspower"
+                    if str(acc.browser_backend or "").strip().lower() in EXTERNAL_PROXY_BACKENDS
                     else proxy_warns
                 ),
                 "exit_ip": acc.exit_ip or "",
@@ -794,11 +794,13 @@ async def list_matrix_accounts(platform: str = ""):
                 "browser_runtime_id": acc.browser_runtime_id or "",
                 "external_profile_id": acc.external_profile_id or "",
                 "external_profile_name": acc.external_profile_name or "",
+                "external_proxy_id": acc.external_proxy_id or "",
+                "external_platform": acc.external_platform or "",
                 "browser_open": aid in open_ids,
                 "worker_running": aid in running_workers or int(t_roll.get("running", 0)) > 0,
                 "profile_isolated": (
                     True
-                    if str(acc.browser_backend or "").strip().lower() == "adspower"
+                    if is_external_browser_backend(acc.browser_backend)
                     else bool(p_key and profile_counts.get(p_key) == 1)
                 ),
                 "monitor_count": mon_counts.get(aid, 0),
@@ -956,6 +958,7 @@ async def batch_operate_accounts(body: AccountBatchActionIn):
             raise HTTPException(400, "浏览器后端取值无效")
         if requested == "adspower":
             raise HTTPException(400, "AdsPower 需为每个账号逐个绑定独立环境 ID，请在单个账号的「切换浏览器内核」中配置")
+        # ShardX 支持批量切换：各账号后续首次打开时会独立自动创建/绑定 ShardBrowser 配置。
         status = browser_runtimes_service._browser_backend_status(requested, runtime_id)
         if not status["available"]:
             raise HTTPException(400, f"所选浏览器内核不可用：{status['detail']}")
@@ -969,6 +972,10 @@ async def batch_operate_accounts(body: AccountBatchActionIn):
                 acc.browser_runtime_id = runtime_id if requested == "fingerprint_chromium" else ""
                 acc.external_profile_id = ""
                 acc.external_profile_name = ""
+                acc.external_proxy_id = ""
+                acc.external_proxy_signature = ""
+                acc.external_platform = ""
+                acc.external_fingerprint_json = ""
                 session.add(acc)
                 if acc.id:
                     updated_ids.append(acc.id)

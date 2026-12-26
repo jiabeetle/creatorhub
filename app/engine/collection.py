@@ -9,6 +9,7 @@ import time
 from sqlalchemy import func
 from sqlmodel import select
 
+from app.browser.backends import is_external_browser_target
 from app.db import get_session
 from app.engine.collection_helpers import _author_id, _collection_content_matches, _collection_should_download, _loads_keywords, _sort_ks_search_items, _xhs_count
 from app.models import KeywordCollectionComment, KeywordCollectionContent, KeywordCollectionJob
@@ -63,14 +64,7 @@ class KeywordCollector(
         if self.cfg.engine.xhs_read_mode == "browser":
             return True
         if identity_or_account is not None:
-            resolver = getattr(self.browser, "effective_browser_backend", None)
-            if callable(resolver):
-                try:
-                    if resolver(identity_or_account) == "adspower":
-                        return True
-                except Exception:
-                    pass
-            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
+            if is_external_browser_target(self.browser, identity_or_account):
                 return True
             if (
                 bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
@@ -83,14 +77,7 @@ class KeywordCollector(
         mode = str(getattr(self.cfg.engine, "rednote_read_mode", "hybrid") or "hybrid").lower()
         mode = mode if mode in {"browser", "hybrid", "api"} else "hybrid"
         if identity_or_account is not None and callable(getattr(self.browser, "visible_page", None)):
-            resolver = getattr(self.browser, "effective_browser_backend", None)
-            if callable(resolver):
-                try:
-                    if resolver(identity_or_account) == "adspower":
-                        return "browser"
-                except Exception:
-                    pass
-            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
+            if is_external_browser_target(self.browser, identity_or_account):
                 return "browser"
             if (
                 bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
@@ -104,14 +91,7 @@ class KeywordCollector(
         if configured not in {"hybrid", "api", "browser"}:
             configured = "hybrid"
         if identity_or_account is not None and self.browser is not None:
-            resolver = getattr(self.browser, "effective_browser_backend", None)
-            if callable(resolver):
-                try:
-                    if resolver(identity_or_account) == "adspower":
-                        return "browser"
-                except Exception:
-                    pass
-            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
+            if is_external_browser_target(self.browser, identity_or_account):
                 return "browser"
             if (
                 bool(getattr(self.cfg.engine, "twitter_publish_role_force_browser", True))

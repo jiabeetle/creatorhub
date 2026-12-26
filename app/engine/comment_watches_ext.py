@@ -7,6 +7,7 @@ import time
 from sqlmodel import select
 
 from app.browser import fetch_bili_comments, fetch_facebook_comments, fetch_facebook_user_posts, fetch_ig_comments, fetch_ig_posts, fetch_rednote_comments, fetch_rednote_notes, fetch_xhs_comments, fetch_xhs_notes
+from app.browser.backends import is_external_browser_target
 from app.db import get_session
 from app.engine.monitor_helpers import log
 from app.models import CommentRecord, CommentWatch
@@ -123,14 +124,16 @@ class CommentWatchPlatformsMixin:
         self._watch_scan_hints[watch_id] = str(hint)
 
     def _browser_channel_label(self, identity) -> str:
-        is_ads = (
-            str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
-            or (
-                callable(getattr(self.browser, "effective_browser_backend", None))
-                and self.browser.effective_browser_backend(identity) == "adspower"
-            )
-        )
-        return "AdsPower 指纹浏览器" if is_ads else "隔离浏览器"
+        if is_external_browser_target(self.browser, identity):
+            backend = str(getattr(identity, "browser_backend", "") or "").strip().lower()
+            resolver = getattr(self.browser, "effective_browser_backend", None)
+            if callable(resolver):
+                try:
+                    backend = str(resolver(identity) or backend).strip().lower()
+                except Exception:
+                    pass
+            return "ShardBrowser 指纹浏览器" if backend == "shardx" else "AdsPower 指纹浏览器"
+        return "隔离浏览器"
 
     def _update_watch_scan_progress(
         self,

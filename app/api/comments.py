@@ -12,6 +12,7 @@ from sqlalchemy import func, or_
 from sqlmodel import select
 
 from app import runtime as app_runtime
+from app.browser.backends import is_external_browser_target
 from app.db import get_session
 from app.engine.cadence import row_deadline
 from app.engine.comment_watches import preserve_comment_cursors
@@ -1040,6 +1041,7 @@ async def scan_watch_now(wid: int, async_mode: bool = False):
         account_id = w.account_id
         acc = s.get(DouyinAccount, account_id) if account_id else None
         is_adspower = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "adspower"
+        is_external_browser = is_external_browser_target(app_runtime.browser, acc)
 
     if not async_mode:
         result = await app_runtime.engine.scan_comment_watch(wid, interactive_read=True)
@@ -1061,7 +1063,9 @@ async def scan_watch_now(wid: int, async_mode: bool = False):
         }
 
     init_phase_label = (
-        "正在拉起/复用 AdsPower 指纹浏览器拉取评论区…"
+        "正在拉起/复用 ShardBrowser 指纹浏览器拉取评论区…"
+        if is_external_browser and not is_adspower
+        else "正在拉起/复用 AdsPower 指纹浏览器拉取评论区…"
         if is_adspower
         else "正在后台拉取评论区…"
     )
@@ -1079,7 +1083,7 @@ async def scan_watch_now(wid: int, async_mode: bool = False):
         determinate=False,
         percent=None,
         cancelable=False,
-        extra={"watch_id": wid, "is_adspower": is_adspower},
+        extra={"watch_id": wid, "is_adspower": is_adspower, "is_external_browser": is_external_browser},
     )
 
     async def _runner():
@@ -1132,7 +1136,7 @@ async def scan_watch_now(wid: int, async_mode: bool = False):
                 determinate=(st == "completed"),
                 percent=100.0 if st == "completed" else None,
                 cancelable=False,
-                extra={"watch_id": wid, "is_adspower": is_adspower, "result": res},
+                extra={"watch_id": wid, "is_adspower": is_adspower, "is_external_browser": is_external_browser, "result": res},
             )
         except asyncio.CancelledError:
             progress_hub.upsert(
@@ -1167,7 +1171,7 @@ async def scan_watch_now(wid: int, async_mode: bool = False):
                 determinate=False,
                 percent=None,
                 cancelable=False,
-                extra={"watch_id": wid, "is_adspower": is_adspower},
+                extra={"watch_id": wid, "is_adspower": is_adspower, "is_external_browser": is_external_browser},
             )
 
     bg_task = asyncio.create_task(_runner())
@@ -1178,6 +1182,7 @@ async def scan_watch_now(wid: int, async_mode: bool = False):
         "queued": True,
         "async": True,
         "is_adspower": is_adspower,
+        "is_external_browser": is_external_browser,
         "task_key": task_key,
     }
 

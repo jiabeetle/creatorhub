@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from sqlmodel import select
 
+from app.browser.backends import is_external_browser_target
 from app.account_lifecycle import AccountUnavailableError
 from app.browser import douyin_secure_post_api, post_bili_comment, post_channels_comment, post_comment_browser, post_facebook_comment, post_ig_comment, post_ks_comment, post_twitter_comment, post_youtube_comment
 from app.browser.tiktok_actions import post_tiktok_comment
@@ -153,7 +154,7 @@ class CommentTaskRunnerMixin:
             proxy = acc.proxy or ""
             ua = self._direct_request_ua(acc)
             direct_environment = douyin_client_environment(acc)
-            is_adspower = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "adspower"
+            is_adspower = is_external_browser_target(self.browser, acc)
             native_mode = (acc.identity_mode == "native") or is_adspower
             # API-only 评论不启动账号浏览器；hybrid/browser 保留页面回退所需身份。
             identity = (

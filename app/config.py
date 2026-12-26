@@ -63,6 +63,12 @@ class EngineConfig:
     adspower_api_url: str = "http://127.0.0.1:50325"    # AdsPower Local API 地址
     adspower_api_key: str = ""                          # AdsPower API Key（Bearer Token，可选）
     adspower_close_on_idle: bool = True                 # 空闲回收时自动关闭由 CreatorHub 拉起的 AdsPower 环境窗口
+    # ShardBrowser (ShardX Launcher) 本地自动化 API；留空时自动读取本机 Launcher settings.json。
+    shardx_api_url: str = ""                            # 例 http://127.0.0.1:40325；留空自动探测
+    shardx_api_secret: str = ""                         # Launcher settings.json 的 api_secret；留空自动读取/环境变量
+    shardx_api_token: str = ""                          # 可选：直接覆写 Bearer Token（环境变量 SHARDX_TOKEN）
+    shardx_close_on_idle: bool = True                   # 空闲回收时自动关闭由 CreatorHub 拉起的 ShardX 窗口
+    shardx_auto_provision: bool = True                  # 账号首次打开时自动创建/绑定代理与持久配置
     # 小红书浏览器:默认优先连接 CreatorHub 管理的每账号系统 Chrome CDP。
     xhs_browser_mode: str = "auto"          # auto | cdp | patchright
     # 账号浏览器默认常驻并复用同一 Profile/任务页；空闲后统一回收。旧配置

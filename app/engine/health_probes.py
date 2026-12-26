@@ -9,6 +9,7 @@ import time
 
 from sqlmodel import select
 
+from app.browser.backends import is_external_browser_target
 from app.browser import fetch_account_works, fetch_bili_self_profile, fetch_channels_self_profile, fetch_douyin_account_works_api, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_creator_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
 from app.browser.tiktok_fetcher import fetch_tiktok_self_profile
 from app.db import get_session
@@ -350,14 +351,8 @@ class HealthProbeMixin:
                             "signal": decision.signal,
                             "next_allowed_at": decision.next_allowed_at}
                 await self._verify_proxy_region(aid, proxy, identity.timezone_id)
-                is_adspower = (
-                    (
-                        callable(getattr(self.browser, "effective_browser_backend", None))
-                        and self.browser.effective_browser_backend(identity) == "adspower"
-                    )
-                    or str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
-                )
-                adspower_force_browser = bool(is_adspower and not proxy and self.browser is not None)
+                is_external_browser = is_external_browser_target(self.browser, identity)
+                external_force_browser = bool(is_external_browser and self.browser is not None)
 
                 xhs_wants_browser = (
                     platform == "xhs"
@@ -374,10 +369,7 @@ class HealthProbeMixin:
                     if not self._xhs_browser_reads_enabled(identity):
                         return {"ok": False, "indeterminate": True,
                                 "error": "浏览器读取能力未就绪，已跳过账号探测"}
-                    is_adspower = (
-                        callable(getattr(self.browser, "effective_browser_backend", None))
-                        and self.browser.effective_browser_backend(identity) == "adspower"
-                    )
+                    is_external_browser = is_external_browser_target(self.browser, identity)
                     try:
                         cookies = json.loads(state or "{}").get("cookies", [])
                         has_web_session = any(
@@ -385,7 +377,7 @@ class HealthProbeMixin:
                             for cookie in cookies if isinstance(cookie, dict))
                     except (ValueError, TypeError, AttributeError):
                         has_web_session = False
-                    if creator_state and not has_web_session and not is_adspower:
+                    if creator_state and not has_web_session and not is_external_browser:
                         from app.browser import fetch_xhs_creator_profile
                         u, err = await fetch_xhs_creator_profile(self.browser, identity)
                         creator_ok = True if u else False if err == "logged_out" else None
@@ -428,7 +420,7 @@ class HealthProbeMixin:
                     # that an account exists, never that its Cookie is valid.
                     mode = (
                         "browser"
-                        if adspower_force_browser
+                        if external_force_browser
                         else resolve_transport(self.cfg, "douyin", "account_profile")["effective_mode"]
                     )
                     dy_base_state = state or creator_state
@@ -645,7 +637,7 @@ class HealthProbeMixin:
                     # falsely marks a valid TikTok profile as logged out.
                     tk_mode = (
                         "browser"
-                        if adspower_force_browser
+                        if external_force_browser
                         else str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
                     )
                     u, err = {}, ""
@@ -726,7 +718,7 @@ class HealthProbeMixin:
                 elif platform == "bilibili":
                     bmode = (
                         "browser"
-                        if adspower_force_browser
+                        if external_force_browser
                         else str(getattr(self.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower()
                     )
                     u, err = {}, ""
@@ -815,7 +807,7 @@ class HealthProbeMixin:
                 elif platform == "rednote":
                     rmode = (
                         "browser"
-                        if adspower_force_browser
+                        if external_force_browser
                         else self._rednote_read_mode(identity)
                     )
                     u, err = {}, ""
@@ -908,7 +900,7 @@ class HealthProbeMixin:
                 elif platform == "instagram":
                     imode = (
                         "browser"
-                        if adspower_force_browser
+                        if external_force_browser
                         else str(getattr(self.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower()
                     )
                     u, err = {}, ""
@@ -1001,7 +993,7 @@ class HealthProbeMixin:
                 elif platform == "facebook":
                     fmode = (
                         "browser"
-                        if adspower_force_browser
+                        if external_force_browser
                         else str(getattr(self.cfg.engine, "facebook_read_mode", "hybrid") or "hybrid").lower()
                     )
                     u, err = {}, ""
@@ -1047,7 +1039,7 @@ class HealthProbeMixin:
                 elif platform == "youtube":
                     ymode = (
                         "browser"
-                        if adspower_force_browser
+                        if external_force_browser
                         else str(getattr(self.cfg.engine, "youtube_read_mode", "hybrid") or "hybrid").lower()
                     )
                     u, err = {}, ""

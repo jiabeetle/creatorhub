@@ -95,6 +95,13 @@ engine:
   adspower_api_url: http://127.0.0.1:50325 # AdsPower Local API 地址（也可在「账号管理 → 浏览器内核」直接配置）
   adspower_api_key: ""            # AdsPower API Key（Authorization: Bearer，未开启安全校验时留空）
   adspower_close_on_idle: true    # 空闲回收时自动关闭由 CreatorHub 拉起的 AdsPower 窗口（不会关掉你手动开着的窗口）
+  # ShardBrowser (ShardX Launcher) 本地自动化 API；留空则自动读取本机 ~/.config/shardx-launcher/settings.json
+  # （也可在「账号管理 → 浏览器内核」直接配置演示/查看状态；无需把 api_secret 写进配置文件）
+  shardx_api_url: ""              # 留空自动探测（默认 http://127.0.0.1:40325）
+  shardx_api_secret: ""           # 留空自动读取 Launcher 设置；也可用环境变量 SHARDX_API_SECRET / CREATORHUB_SHARDX_API_SECRET
+  shardx_api_token: ""            # 可选 Bearer Token 覆写；也可用环境变量 SHARDX_TOKEN / CREATORHUB_SHARDX_TOKEN
+  shardx_close_on_idle: true      # 空闲回收时自动关闭由 CreatorHub 拉起的 ShardX 窗口（不会关掉你手动开着的窗口）
+  shardx_auto_provision: true     # 账号首次打开时自动创建代理与持久指纹配置并绑定，再启动窗口
   active_accounts: 3              # 同一时刻最多并发活跃的账号数(错峰,降低"多号同时活跃"特征)
   scan_jitter: 0.20               # 扫描周期随机错峰比例(0=关闭;建议在「风控中心 → 风控规则」统一管理)
   initial_scan_spread_seconds: 45 # 新监控/评论规则首次自动执行错峰上限(秒,0=关闭)

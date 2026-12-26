@@ -223,6 +223,90 @@
       </div>
     </div>
 
+    <!-- ShardBrowser（ShardX）外部指纹浏览器独立工作台 -->
+    <div class="card" data-section="shardx">
+      <div class="card-head px-card-head adsp-card-head">
+        <div class="px-head-main">
+          <span class="card-ic"><svg><use href="#i-monitor"/></svg></span>
+          <div>
+            <h2 class="adsp-card-title">ShardBrowser <span class="sub">ShardX 外部指纹浏览器 · 自动创建持久配置</span> <span class="pill bare" id="shardx-status-pill">未检测</span></h2>
+            <p class="mut proxy-pool-intro">通过 ShardX Launcher 本地自动化 API 托管代理、硬件指纹与独立持久配置；CreatorHub 账号首次打开/登录时可自动创建并绑定专属配置，也可接管 ShardBrowser 中已有配置。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="adsp-config-panel">
+        <div class="adsp-config-grid shardx-config-grid">
+          <div class="form-field">
+            <label for="shardx-api-url">Local API 地址</label>
+            <input id="shardx-api-url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+                   placeholder="留空自动探测（默认 http://127.0.0.1:40325）"
+                   onkeydown="if(event.key==='Enter'){event.preventDefault();loadShardxProfiles();}">
+          </div>
+          <div class="form-field">
+            <div class="adsp-label-row">
+              <label for="shardx-api-secret">API Secret <span class="mut" style="font-weight:400">（签发本地 JWT）</span></label>
+              <span class="adsp-key-meta">
+                <span class="pill active bare" id="shardx-secret-badge" hidden>已保存</span>
+                <button type="button" class="adsp-text-btn" id="shardx-clear-secret-btn" hidden onclick="clearShardxApiSecret()">清除</button>
+              </span>
+            </div>
+            <div class="input-affix">
+              <input id="shardx-api-secret" type="password" autocomplete="new-password"
+                     placeholder="填写 ShardBrowser「设置 → 自动化 API」中的 API Secret"
+                     onkeydown="if(event.key==='Enter'){event.preventDefault();loadShardxProfiles();}">
+              <button class="input-action" id="shardx-secret-eye" type="button" onclick="toggleSecretInput('shardx-api-secret',this)" aria-label="显示 API Secret" aria-pressed="false" title="显示或隐藏 API Secret"><svg><use href="#i-eye"/></svg></button>
+            </div>
+          </div>
+          <div class="form-field">
+            <div class="adsp-label-row">
+              <label for="shardx-api-token">API Token <span class="mut" style="font-weight:400">（可选）</span></label>
+              <span class="adsp-key-meta">
+                <span class="pill active bare" id="shardx-token-badge" hidden>已保存</span>
+                <button type="button" class="adsp-text-btn" id="shardx-clear-token-btn" hidden onclick="clearShardxApiToken()">清除</button>
+              </span>
+            </div>
+            <div class="input-affix">
+              <input id="shardx-api-token" type="password" autocomplete="new-password"
+                     placeholder="可选 Bearer Token（与 Secret 二选一或同时填写）"
+                     onkeydown="if(event.key==='Enter'){event.preventDefault();loadShardxProfiles();}">
+              <button class="input-action" id="shardx-token-eye" type="button" onclick="toggleSecretInput('shardx-api-token',this)" aria-label="显示 API Token" aria-pressed="false" title="显示或隐藏 API Token"><svg><use href="#i-eye"/></svg></button>
+            </div>
+          </div>
+          <div class="adsp-config-actions">
+            <button type="button" class="ghost" onclick="saveShardxConfig()"><svg><use href="#i-check"/></svg>保存</button>
+            <button type="button" class="ghost" onclick="testShardxConnection()"><svg><use href="#i-bolt"/></svg>检测连接</button>
+            <button type="button" onclick="loadShardxProfiles()"><svg><use href="#i-refresh"/></svg>拉取配置列表</button>
+          </div>
+        </div>
+        <p class="mut" id="shardx-detect-hint" style="margin:0;font-size:11.5px;line-height:1.5">正在读取本机 ShardBrowser 配置…</p>
+        <label class="switch-row adsp-switch-row">
+          <input id="shardx-close-idle" type="checkbox" checked onchange="saveShardxConfig({ silent: true })">
+          <span class="switch-copy">
+            <b>空闲回收时自动关闭由 CreatorHub 拉起的 ShardBrowser 窗口</b>
+            <span>仅回收本程序自动启动的配置窗口，不会关闭你手动打开的窗口，也不会结束 ShardX Launcher</span>
+          </span>
+        </label>
+        <label class="switch-row adsp-switch-row">
+          <input id="shardx-auto-provision" type="checkbox" checked onchange="saveShardxConfig({ silent: true })">
+          <span class="switch-copy">
+            <b>账号首次打开时自动创建并绑定 ShardBrowser 持久配置</b>
+            <span>按账号平台指纹与 CreatorHub 代理自动创建代理绑定和配置；关闭后仅允许使用已绑定配置</span>
+          </span>
+        </label>
+      </div>
+
+      <div id="shardx-profiles-wrap" class="adsp-profiles-wrap" hidden>
+        <div class="adsp-profiles-bar">
+          <div class="adsp-search-wrap">
+            <svg aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="shardx-profile-search" type="search" placeholder="筛选配置名称 / ID / 分组 / 备注 / 已绑定账号…" oninput="renderShardxProfiles()">
+          </div>
+        </div>
+        <div class="table-wrap mini-table"><table id="shardx-profiles-table" aria-label="ShardBrowser 配置列表"><thead><tr><th>ShardBrowser 配置</th><th>状态与绑定</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </div>
+
     <!-- 代理池(提前配置好,账号从池里关联) -->
     <div class="card" data-section="proxies">
       <div class="card-head px-card-head">

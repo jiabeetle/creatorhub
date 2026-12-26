@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from app.browser.backends import is_external_browser_backend
 from app.browser.identity import Identity
 from app.browser.manager import BrowserManager
 
@@ -26,7 +27,7 @@ def _default_login_commit_timeout_ms(identity: Identity | None) -> int:
     platform = str(getattr(identity, "platform", "") or "").strip().lower()
     backend = str(getattr(identity, "browser_backend", "") or "").strip().lower()
     has_proxy = bool(str(getattr(identity, "proxy", "") or "").strip())
-    if has_proxy or backend == "adspower" or platform in _SLOW_NAV_PLATFORMS:
+    if has_proxy or is_external_browser_backend(backend) or platform in _SLOW_NAV_PLATFORMS:
         return 120_000
     return 90_000
 

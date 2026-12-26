@@ -33,11 +33,15 @@ from .backends import (
     ACCOUNT_BROWSER_BACKENDS,
     ADSPOWER_BACKEND,
     DEFAULT_BACKEND,
+    EXTERNAL_PROXY_BACKENDS,
     FINGERPRINT_CHROMIUM_BACKEND,
     LOCAL_BACKEND,
+    SHARDX_BACKEND,
     BrowserBackendUnavailableError,
     FingerprintChromiumBackend,
+    is_external_browser_backend,
 )
+from .shardx import ShardxCdpBackend, ShardxError
 from .identity import (
     Identity,
     build_user_agent_for_traits,
@@ -434,6 +438,12 @@ class BrowserManager:
                  adspower_api_url: str = "http://127.0.0.1:50325",
                  adspower_api_key: str = "",
                  adspower_close_on_idle: bool = True,
+                 shardx_api_url: str = "http://127.0.0.1:40325",
+                 shardx_api_token: str = "",
+                 shardx_api_secret: str = "",
+                 shardx_close_on_idle: bool = True,
+                 shardx_auto_provision: bool = True,
+                 shardx_configured: bool = False,
                  douyin_read_session_callback=None):
         self.default_ua = default_ua
         self.profiles_root = profiles_root
@@ -442,6 +452,14 @@ class BrowserManager:
         self.adspower_api_url = str(adspower_api_url or "http://127.0.0.1:50325").strip().rstrip("/")
         self.adspower_api_key = str(adspower_api_key or "").strip()
         self.adspower_close_on_idle = bool(adspower_close_on_idle)
+        self.shardx_api_url = str(shardx_api_url or "http://127.0.0.1:40325").strip().rstrip("/")
+        self.shardx_api_token = str(shardx_api_token or "").strip()
+        self.shardx_api_secret = str(shardx_api_secret or "").strip()
+        self.shardx_close_on_idle = bool(shardx_close_on_idle)
+        self.shardx_auto_provision = bool(shardx_auto_provision)
+        self.shardx_configured = bool(
+            shardx_configured or self.shardx_api_token or self.shardx_api_secret
+        )
         self._native_ua_callback = native_ua_callback
         self._douyin_read_session_callback = douyin_read_session_callback
         # ``playwright`` 是 1.61 以前配置文件使用的后端名；读取时平滑
@@ -514,6 +532,7 @@ class BrowserManager:
         self._douyin_api_observers: Dict[Any, tuple] = {}
         self._cdp_sessions: Dict[Any, Any] = {}
         self._adspower_sessions: Dict[Any, Any] = {}
+        self._shardx_sessions: Dict[Any, Any] = {}
         self._external_preexisting_pages: Dict[Any, tuple] = {}
         self._backend_by_key: Dict[Any, str] = {}
         self._headless_by_key: Dict[Any, bool] = {}
@@ -529,6 +548,7 @@ class BrowserManager:
         self._profile_process_locks: Dict[Any, _ProfileProcessLock] = {}
         self._cdp_backend = None
         self._adspower_backend: AdsPowerCdpBackend | None = None
+        self._shardx_backend: ShardxCdpBackend | None = None
         self.xhs_interaction = XhsInteractionPolicy()
         self._xhs_visible_gate = XhsVisibleActionGate()
         self._xhs_page_locks: Dict[Any, asyncio.Lock] = {}
@@ -556,6 +576,53 @@ class BrowserManager:
                 api_key=self.adspower_api_key,
                 close_on_idle=self.adspower_close_on_idle,
             )
+
+    def configure_shardx(
+            self, *, api_url: str, api_token: str = "", api_secret: str = "",
+            close_on_idle: bool = True, auto_provision: bool = True,
+            configured: bool | None = None) -> None:
+        self.shardx_api_url = str(api_url or "http://127.0.0.1:40325").strip().rstrip("/")
+        self.shardx_api_token = str(api_token or "").strip()
+        self.shardx_api_secret = str(api_secret or "").strip()
+        self.shardx_close_on_idle = bool(close_on_idle)
+        self.shardx_auto_provision = bool(auto_provision)
+        self.shardx_configured = bool(
+            (self.shardx_api_token or self.shardx_api_secret)
+            if configured is None else configured
+        )
+        if self._shardx_backend is not None:
+            self._shardx_backend.configure(
+                api_url=self.shardx_api_url,
+                api_token=self.shardx_api_token,
+                api_secret=self.shardx_api_secret,
+                close_on_idle=self.shardx_close_on_idle,
+                auto_provision=self.shardx_auto_provision,
+            )
+
+    def _ensure_shardx_backend(self) -> ShardxCdpBackend:
+        if self._shardx_backend is None:
+            if self._pw is None:
+                raise ShardxError("浏览器管理器尚未启动")
+            self._shardx_backend = ShardxCdpBackend(
+                self._pw,
+                api_url=self.shardx_api_url,
+                api_token=self.shardx_api_token,
+                api_secret=self.shardx_api_secret,
+                close_on_idle=self.shardx_close_on_idle,
+                auto_provision=self.shardx_auto_provision,
+            )
+        return self._shardx_backend
+
+    async def discard_shardx_profile(self, identity: Identity) -> None:
+        """清理本次未完成首次登录时由 CreatorHub 自动创建的 ShardX 配置。"""
+        if not getattr(identity, "external_auto_created", False):
+            return
+        try:
+            backend = self._ensure_shardx_backend()
+        except Exception:
+            return
+        with suppress(Exception):
+            await backend.discard_auto_profile(identity)
 
     def register_fingerprint_runtime(
             self, runtime_id: str, executable_path: str, *,
@@ -697,7 +764,9 @@ class BrowserManager:
         next visible user session show the diagnostic page again.
         """
         effective = self.effective_browser_backend(identity)
-        enabled = effective in {FINGERPRINT_CHROMIUM_BACKEND, ADSPOWER_BACKEND}
+        enabled = effective in {
+            FINGERPRINT_CHROMIUM_BACKEND, ADSPOWER_BACKEND, SHARDX_BACKEND,
+        }
         base: Dict[str, Any] = {
             "enabled": enabled,
             "provider": "environment-check",
@@ -708,7 +777,7 @@ class BrowserManager:
         }
         if not enabled:
             return base
-        if effective == ADSPOWER_BACKEND:
+        if is_external_browser_backend(effective):
             base["reason"] = "manual_only"
             return base
         marker_path = self._environment_check_marker_path(identity)
@@ -793,6 +862,14 @@ class BrowserManager:
             api_key=self.adspower_api_key,
             close_on_idle=self.adspower_close_on_idle,
         )
+        self._shardx_backend = ShardxCdpBackend(
+            self._pw,
+            api_url=self.shardx_api_url,
+            api_token=self.shardx_api_token,
+            api_secret=self.shardx_api_secret,
+            close_on_idle=self.shardx_close_on_idle,
+            auto_provision=self.shardx_auto_provision,
+        )
 
     async def _detect_chrome_major(self) -> Optional[int]:
         """选择可用浏览器并探测其 Chromium 大版本。
@@ -843,14 +920,16 @@ class BrowserManager:
         backend = self._backend_by_key.get(identity.key)
         if backend is None:
             effective = self.effective_browser_backend(identity)
-            if effective == ADSPOWER_BACKEND:
-                backend = ADSPOWER_BACKEND
+            if effective in {ADSPOWER_BACKEND, SHARDX_BACKEND}:
+                backend = effective
             elif effective == FINGERPRINT_CHROMIUM_BACKEND:
                 backend = FINGERPRINT_CHROMIUM_BACKEND
             else:
                 backend = "cdp" if self._uses_xhs_cdp(identity) else "patchright"
         is_cdp = backend == "cdp"
         is_adspower = backend == ADSPOWER_BACKEND
+        is_shardx = backend == SHARDX_BACKEND
+        is_external = is_adspower or is_shardx
         is_fingerprint = backend == FINGERPRINT_CHROMIUM_BACKEND
         runtime_id = ""
         runtime_version = ""
@@ -883,8 +962,14 @@ class BrowserManager:
             if (external_profile_name or external_profile_id)
             else "AdsPower"
         )
+        shardx_label = (
+            f"ShardBrowser · {external_profile_name or external_profile_id}"
+            if (external_profile_name or external_profile_id)
+            else "ShardBrowser"
+        )
         backend_label = (
             adspower_label if is_adspower
+            else shardx_label if is_shardx
             else "系统 Chrome · CDP" if is_cdp
             else runtime_label if is_fingerprint
             else "Patchright Chromium · 回退" if fallback
@@ -893,27 +978,28 @@ class BrowserManager:
         snapshot = {
             "browser": (
                 "adspower" if is_adspower
+                else "shardx" if is_shardx
                 else "chrome" if is_cdp
                 else "fingerprint-chromium" if is_fingerprint
                 else (self._browser_channel or "chromium")
             ),
             "chrome_major": (
-                None if is_adspower
+                None if is_external
                 else int(runtime_version.split(".", 1)[0])
                 if is_fingerprint and runtime_version.split(".", 1)[0].isdigit()
                 else None if is_fingerprint else self._chrome_major),
             "headless": (
-                False if (is_cdp or is_adspower or self.force_headed)
+                False if (is_cdp or is_external or self.force_headed)
                 else bool(headless and fingerprint_backend.allow_headless)
                 if is_fingerprint else bool(headless)
             ),
             "identity_mode": identity.identity_mode,
             "profile_dir": (
-                "" if is_adspower
+                "" if is_external
                 else str(self._runtime_profile_dir(identity, runtime_id))
                 if is_fingerprint else identity.profile_dir),
             "has_proxy": True if is_adspower else bool(str(identity.proxy or "").strip()),
-            "external_managed": is_adspower,
+            "external_managed": is_external,
             "backend": backend,
             "backend_label": backend_label,
             "fallback": fallback,
@@ -927,7 +1013,7 @@ class BrowserManager:
                 compat["auto_disable_spoofing"])
             snapshot["compat_note"] = str(compat["note"] or "")
             snapshot["compat_warnings"] = list(compat["warnings"])
-        if is_adspower:
+        if is_external:
             snapshot["external_profile_id"] = external_profile_id
             snapshot["external_profile_name"] = external_profile_name
         return snapshot
@@ -1103,6 +1189,16 @@ class BrowserManager:
                 "available": configured,
                 "detail": "" if configured else "请先配置 AdsPower Local API 地址",
             }
+        if name == SHARDX_BACKEND:
+            configured = bool(self.shardx_configured)
+            return {
+                "name": SHARDX_BACKEND,
+                "external_profile_id": str(external_profile_id or "").strip(),
+                "available": configured,
+                "detail": "" if configured else (
+                    "请先在 ShardBrowser 设置 → 自动化 API 中启用，并在「账号管理 → 浏览器内核」确认 ShardBrowser 配置"
+                ),
+            }
         if name == FINGERPRINT_CHROMIUM_BACKEND:
             selected_id = str(runtime_id or self.default_fingerprint_runtime_id).strip()
             backend = self._fingerprint_backends.get(selected_id)
@@ -1169,6 +1265,14 @@ class BrowserManager:
                     "available": bool(self.adspower_api_url),
                     "detail": "" if self.adspower_api_url else "请先配置 AdsPower Local API",
                 },
+                {
+                    "name": SHARDX_BACKEND,
+                    "label": "ShardBrowser（ShardX 指纹浏览器）",
+                    "available": bool(self.shardx_configured),
+                    "detail": "" if self.shardx_configured else (
+                        "请先启用 ShardBrowser 自动化 API 并完成配置"
+                    ),
+                },
             ],
             "default_runtime_id": self.default_fingerprint_runtime_id,
             "runtimes": self.fingerprint_runtime_catalog(),
@@ -1176,6 +1280,14 @@ class BrowserManager:
                 "api_url": self.adspower_api_url,
                 "api_key_set": bool(self.adspower_api_key),
                 "close_on_idle": self.adspower_close_on_idle,
+            },
+            "shardx": {
+                "api_url": self.shardx_api_url,
+                "api_token_set": bool(self.shardx_api_token or self.shardx_api_secret),
+                "api_secret_set": bool(self.shardx_api_secret),
+                "configured": bool(self.shardx_configured),
+                "close_on_idle": self.shardx_close_on_idle,
+                "auto_provision": self.shardx_auto_provision,
             },
         }
 
@@ -1265,6 +1377,7 @@ class BrowserManager:
             "runtime_id": runtime_id,
             "runtime_version": runtime_version,
             "external_profile_id": str(getattr(identity, "external_profile_id", "") or ""),
+            "external_proxy_id": str(getattr(identity, "external_proxy_id", "") or ""),
             "proxy": proxy_signature,
             "identity_mode": identity.identity_mode,
             "ua": identity.ua,
@@ -1413,6 +1526,19 @@ class BrowserManager:
             if not str(getattr(account, "external_profile_id", "") or "").strip():
                 return "write_env_blocked:AdsPower 账号尚未绑定环境 ID"
             return ""
+        if effective_backend == SHARDX_BACKEND:
+            shardx_status = self.backend_status(
+                SHARDX_BACKEND,
+                str(getattr(account, "browser_runtime_id", "") or ""),
+                str(getattr(account, "external_profile_id", "") or ""),
+            )
+            if not shardx_status["available"]:
+                return "write_env_blocked:ShardBrowser 不可用:" + str(shardx_status["detail"])
+            if (
+                not self.shardx_auto_provision
+                and not str(getattr(account, "external_profile_id", "") or "").strip()
+            ):
+                return "write_env_blocked:ShardBrowser 账号尚未绑定配置"
         fingerprint_status = self.backend_status(
             effective_backend,
             str(getattr(account, "browser_runtime_id", "") or ""))
@@ -1424,7 +1550,7 @@ class BrowserManager:
             )
         if self.native_write_require_system_chrome \
                 and self._browser_channel != "chrome" \
-                and effective_backend != FINGERPRINT_CHROMIUM_BACKEND:
+                and effective_backend not in {FINGERPRINT_CHROMIUM_BACKEND, SHARDX_BACKEND}:
             return "write_env_blocked:未检测到系统稳定版 Chrome 或可用指纹 Chromium"
         proxy = str(getattr(account, "proxy", "") or "").strip()
         if not proxy or not self.native_write_require_verified_proxy:
@@ -1826,6 +1952,7 @@ class BrowserManager:
         self._startup_pages.pop(key, None)
         session = self._cdp_sessions.pop(key, None)
         adspower_session = self._adspower_sessions.pop(key, None)
+        shardx_session = self._shardx_sessions.pop(key, None)
         preexisting_pages = self._external_preexisting_pages.pop(key, ())
         owned_task_page = self._task_pages.pop(key, None)
         self._last_used.pop(key, None)
@@ -1854,6 +1981,19 @@ class BrowserManager:
                             await owned_task_page.close()
                 with suppress(Exception):
                     await self._adspower_backend.close(adspower_session)
+                return
+            if shardx_session is not None and self._shardx_backend is not None:
+                # 接管用户原本已手动打开的 ShardBrowser 窗口时，只关闭本程序创建的任务页后断开连接。
+                if (
+                    not shardx_session.started_by_us
+                    and owned_task_page is not None
+                    and not any(owned_task_page is p for p in preexisting_pages)
+                ):
+                    with suppress(Exception):
+                        if not owned_task_page.is_closed():
+                            await owned_task_page.close()
+                with suppress(Exception):
+                    await self._shardx_backend.close(shardx_session)
                 return
             if session is not None and self._cdp_backend is not None:
                 with suppress(Exception):
@@ -1968,6 +2108,7 @@ class BrowserManager:
             self._startup_pages.pop(key, None)
             self._cdp_sessions.pop(key, None)
             self._adspower_sessions.pop(key, None)
+            self._shardx_sessions.pop(key, None)
             self._external_preexisting_pages.pop(key, None)
             self._task_pages.pop(key, None)
             self._last_used.pop(key, None)
@@ -2011,6 +2152,7 @@ class BrowserManager:
                 self._douyin_api_observers,
                 self._cdp_sessions,
                 self._adspower_sessions,
+                self._shardx_sessions,
                 self._external_preexisting_pages,
                 self._task_pages,
                 self._last_used,
@@ -2056,12 +2198,14 @@ class BrowserManager:
             ctx = self._contexts.get(key)
             session = self._cdp_sessions.get(key)
             adspower_session = self._adspower_sessions.get(key)
+            shardx_session = self._shardx_sessions.get(key)
             if ctx is not None and (
                     self._proxy_signature_by_key.get(key) != signature):
                 await self._close_key_unlocked(key)
                 ctx = None
                 session = None
                 adspower_session = None
+                shardx_session = None
             elif session is not None and not self._cdp_session_healthy(session):
                 await self._close_key_unlocked(key)
                 ctx = None
@@ -2070,13 +2214,17 @@ class BrowserManager:
                 await self._close_key_unlocked(key)
                 ctx = None
                 adspower_session = None
+            elif shardx_session is not None and not self._cdp_session_healthy(shardx_session):
+                await self._close_key_unlocked(key)
+                ctx = None
+                shardx_session = None
             if ctx is None:
                 target_pdir = (
                     self._runtime_profile_dir(identity, runtime_id)
                     if effective_backend == FINGERPRINT_CHROMIUM_BACKEND
                     else Path(identity.profile_dir)
                 )
-                if effective_backend != ADSPOWER_BACKEND:
+                if not is_external_browser_backend(effective_backend):
                     await self._close_same_profile_aliases_unlocked(
                         target_pdir, exclude_key=key)
                 await self._evict_if_needed()
@@ -2102,6 +2250,21 @@ class BrowserManager:
                         await install_rednote_domain_guard(ctx)
                     self._adspower_sessions[key] = adspower_session
                     self._backend_by_key[key] = ADSPOWER_BACKEND
+                    self._headless_by_key[key] = False
+                elif effective_backend == SHARDX_BACKEND:
+                    shardx_backend = self._ensure_shardx_backend()
+                    shardx_session = await shardx_backend.open(identity)
+                    ctx = shardx_session.context
+                    self._external_preexisting_pages[key] = tuple(
+                        p for p in (getattr(ctx, "pages", ()) or ())
+                        if not p.is_closed()
+                    )
+                    # 三不原则：不注入指纹脚本、不下发 Emulation 覆写、不用旧 DB Cookie 覆盖 ShardBrowser 实时登录态
+                    await self._capture_context_ua(ctx, identity)
+                    if identity.platform == "rednote":
+                        await install_rednote_domain_guard(ctx)
+                    self._shardx_sessions[key] = shardx_session
+                    self._backend_by_key[key] = SHARDX_BACKEND
                     self._headless_by_key[key] = False
                 elif self._uses_xhs_cdp(identity):
                     if self._cdp_backend is None:
@@ -2150,7 +2313,7 @@ class BrowserManager:
                         self._runtime_by_key[key] = runtime_id
                 self._contexts[key] = ctx
                 self._platform_by_key[key] = str(getattr(identity, "platform", "") or "").strip().lower()
-                if effective_backend != ADSPOWER_BACKEND:
+                if not is_external_browser_backend(effective_backend):
                     self._profile_dir_by_key[key] = self._normalized_profile_dir(target_pdir)
                 self._startup_pages[key] = tuple(
                     page for page in (getattr(ctx, "pages", ()) or ())
@@ -2170,6 +2333,8 @@ class BrowserManager:
                 self._cdp_sessions[key].last_used = self._last_used[key]
             if key in self._adspower_sessions:
                 self._adspower_sessions[key].last_used = self._last_used[key]
+            if key in self._shardx_sessions:
+                self._shardx_sessions[key].last_used = self._last_used[key]
             return ctx
 
     async def probe_browser_exit(self, identity: Identity,
@@ -2389,12 +2554,14 @@ class BrowserManager:
                 )
                 if page is None:
                     page = await ctx.new_page()
-        is_adspower = self._backend_by_key.get(identity.key) == ADSPOWER_BACKEND
-        if is_bg_headed and not is_adspower and identity.platform not in {"xhs", "rednote"}:
+        is_external = is_external_browser_backend(
+            self._backend_by_key.get(identity.key) or self.effective_browser_backend(identity)
+        )
+        if is_bg_headed and not is_external and identity.platform not in {"xhs", "rednote"}:
             with suppress(Exception):
                 await self._set_chromium_window_state(ctx, page, "minimized")
         if (
-            not is_adspower
+            not is_external
             and self.effective_browser_backend(identity) == LOCAL_BACKEND
             and identity.identity_mode == "native"
         ):
@@ -2419,8 +2586,12 @@ class BrowserManager:
         """Return True iff *context* is still managed and has no non-startup tabs left."""
         if context is None or self._contexts.get(key) is not context:
             return False
-        if self._backend_by_key.get(key) == ADSPOWER_BACKEND:
-            session = self._adspower_sessions.get(key)
+        if is_external_browser_backend(self._backend_by_key.get(key)):
+            session = (
+                self._adspower_sessions.get(key)
+                if self._backend_by_key.get(key) == ADSPOWER_BACKEND
+                else self._shardx_sessions.get(key)
+            )
             if session is None or not session.started_by_us:
                 return False
         startup = self._startup_pages.get(key, ())
@@ -2559,14 +2730,14 @@ class BrowserManager:
             return candidate
 
         is_patchright = self._backend_by_key.get(identity.key) == "patchright"
-        is_adspower = self._backend_by_key.get(identity.key) == ADSPOWER_BACKEND
+        is_external = is_external_browser_backend(self._backend_by_key.get(identity.key))
         preexisting = self._external_preexisting_pages.get(identity.key, ())
         if not is_patchright:
             for candidate in pages:
                 try:
                     if candidate.url != "about:blank" or candidate.is_closed():
                         continue
-                    if is_adspower and any(candidate is ext for ext in preexisting) and len(pages) > 1:
+                    if is_external and any(candidate is ext for ext in preexisting) and len(pages) > 1:
                         continue
                 except Exception:
                     continue
@@ -2706,8 +2877,12 @@ class BrowserManager:
         )
         async with self.visible_action(
                 identity, keep_context=retain):
+            is_shardx_window = (
+                self._backend_by_key.get(identity.key) == SHARDX_BACKEND
+                or self.effective_browser_backend(identity) == SHARDX_BACKEND
+            )
             snapshot = (capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
-                        if foreground else None)
+                        if (foreground and not is_shardx_window) else None)
             page = None
             context = None
             keep_background = False
@@ -2721,8 +2896,10 @@ class BrowserManager:
                     snapshot = capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
                 page = await self._visible_task_page(identity)
                 context = self._contexts.get(identity.key)
-                is_adspower = self._backend_by_key.get(identity.key) == ADSPOWER_BACKEND
-                if not foreground and not is_adspower:
+                is_external = is_external_browser_backend(
+                    self._backend_by_key.get(identity.key)
+                )
+                if not foreground and not is_external:
                     bg_pids = self._browser_pids_for_key(identity.key)
                     if not bg_pids and snapshot is not None:
                         discovered = await asyncio.to_thread(
@@ -2772,7 +2949,7 @@ class BrowserManager:
                 if url:
                     await page.goto(
                         url, wait_until="domcontentloaded", timeout=30_000)
-                if not foreground and not is_adspower and snapshot is not None:
+                if not foreground and not is_external and snapshot is not None:
                     if not bg_pids:
                         discovered = await asyncio.to_thread(
                             discover_new_window_pids, snapshot, CHROMIUM_WINDOW_CLASSES
@@ -2797,9 +2974,10 @@ class BrowserManager:
                     with suppress(Exception):
                         title = await page.title()
                     default_title = "Rednote" if identity.platform == "rednote" else "小红书"
-                    await asyncio.to_thread(
-                        bring_window_to_front, snapshot,
-                        CHROMIUM_WINDOW_CLASSES, title or default_title, 1.5)
+                    if snapshot is not None and not is_shardx_window:
+                        await asyncio.to_thread(
+                            bring_window_to_front, snapshot,
+                            CHROMIUM_WINDOW_CLASSES, title or default_title, 1.5)
                 yield page
             finally:
                 # A resident Page must not retain one response callback closure
@@ -2918,9 +3096,11 @@ class BrowserManager:
         already-authenticated session instead of failing with a Profile conflict.
         """
         effective_backend = self.effective_browser_backend(identity)
+        is_external = is_external_browser_backend(effective_backend)
+        is_shardx = effective_backend == SHARDX_BACKEND
         reuse_resident = (
             identity.platform in {"xhs", "rednote"}
-            or effective_backend == ADSPOWER_BACKEND
+            or is_external
             or (
                 identity.platform == "twitter"
                 and self.resident_sessions
@@ -2930,11 +3110,11 @@ class BrowserManager:
         if reuse_resident:
             snapshot = (
                 capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
-                if (foreground and not minimized) else None
+                if (foreground and not minimized and not is_shardx) else None
             )
             ctx = await self.context_for(identity)
             pages = list(getattr(ctx, "pages", ()) or ())
-            if minimized and effective_backend != ADSPOWER_BACKEND and identity.platform not in {"xhs", "rednote"}:
+            if minimized and not is_external and identity.platform not in {"xhs", "rednote"}:
                 if pages:
                     await self._set_chromium_window_state(ctx, pages[0], "minimized")
             elif foreground:
@@ -2952,10 +3132,10 @@ class BrowserManager:
                     )
                     if await self._chromium_window_state(ctx, focus_page) == "minimized":
                         await self._set_chromium_window_state(ctx, focus_page, "normal")
-                    if effective_backend == ADSPOWER_BACKEND:
+                    if is_external:
                         with suppress(Exception):
                             await focus_page.bring_to_front()
-                if snapshot is not None:
+                if snapshot is not None and not is_shardx:
                     await asyncio.to_thread(bring_window_to_front, snapshot,
                                             CHROMIUM_WINDOW_CLASSES, "", 1.5)
             return ctx
@@ -3101,7 +3281,9 @@ class BrowserManager:
             *,
             reuse_task_page: bool = False):
         """Acquire or reuse a headed task page with locality alignment applied."""
-        is_adspower = self._backend_by_key.get(identity.key) == ADSPOWER_BACKEND
+        is_external = is_external_browser_backend(
+            self._backend_by_key.get(identity.key) or self.effective_browser_backend(identity)
+        )
         page = None
         if reuse_task_page:
             owned = self._task_pages.get(identity.key)
@@ -3120,7 +3302,7 @@ class BrowserManager:
                 try:
                     if candidate.is_closed():
                         continue
-                    if is_adspower and any(candidate is ext for ext in preexisting) and len(pages) > 1:
+                    if is_external and any(candidate is ext for ext in preexisting) and len(pages) > 1:
                         continue
                     cur_url = str(getattr(candidate, "url", "") or "")
                     if cur_url == "about:blank" or (
@@ -3137,7 +3319,7 @@ class BrowserManager:
         if reuse_task_page:
             self._task_pages[identity.key] = page
         if (
-            not is_adspower
+            not is_external
             and self.effective_browser_backend(identity) == LOCAL_BACKEND
             and identity.identity_mode == "native"
         ):
@@ -3158,7 +3340,7 @@ class BrowserManager:
         retain = bool(keep_context) and bool(self.resident_sessions)
         effective_backend = self.effective_browser_backend(identity)
         try:
-            if effective_backend != ADSPOWER_BACKEND:
+            if not is_external_browser_backend(effective_backend):
                 should_overwrite = (
                     bool(overwrite_cookies)
                     if overwrite_cookies is not None
@@ -3180,7 +3362,7 @@ class BrowserManager:
                     live_pages = []
                 if live_pages and self._contexts.get(identity.key) is ctx:
                     self._last_used[identity.key] = time.time()
-                    if effective_backend != ADSPOWER_BACKEND and identity.platform not in {"xhs", "rednote"}:
+                    if not is_external_browser_backend(effective_backend) and identity.platform not in {"xhs", "rednote"}:
                         with suppress(Exception):
                             await self._set_chromium_window_state(ctx, live_pages[0], "minimized")
                     kept = True

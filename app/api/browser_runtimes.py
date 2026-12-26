@@ -19,7 +19,8 @@ from app.adspower_settings import (
     save_adspower_config,
 )
 from app.browser.adspower import AdsPowerClient, AdsPowerError, AdsPowerUnavailableError
-from app.browser.backends import ADSPOWER_BACKEND
+from app.browser.backends import ADSPOWER_BACKEND, SHARDX_BACKEND
+from app.browser.shardx import ShardxClient, ShardxError, ShardxUnavailableError
 from app.browser.identity import Identity, generate_identity_fields
 from app.browser.runtime_catalog import discover_chromium_runtimes, runtime_metadata
 from app.browser.storage_state import capture_context_storage_state
@@ -29,6 +30,12 @@ from app.platforms.xhs import parse_self_user as parse_xhs_self_user
 from app.profiles import allocate_profile_dir
 from app.services import account_profiles as account_profiles_service
 from app.services import browser_runtimes as browser_runtimes_service
+from app.services.shardx_settings import (
+    get_shardx_config,
+    normalize_shardx_api_url,
+    public_shardx_config,
+    save_shardx_config,
+)
 
 router = APIRouter()
 
@@ -758,4 +765,160 @@ async def import_account_from_adspower(body: AdsPowerImportIn):
             "external_profile_name": profile_name,
             "account_role": account_role,
         },
+    }
+
+
+# ─────────────────── ShardBrowser (ShardX) 外部指纹浏览器接入 ───────────────────
+
+
+class ShardXConfigIn(BaseModel):
+    api_url: str | None = None
+    api_secret: str | None = None
+    api_token: str | None = None
+    clear_api_secret: bool = False
+    clear_api_token: bool = False
+    close_on_idle: bool | None = None
+    auto_provision: bool | None = None
+
+
+class ShardXTestIn(BaseModel):
+    api_url: str | None = None
+    api_secret: str | None = None
+    api_token: str | None = None
+
+
+def _configure_manager_from_shardx_config() -> dict:
+    effective = get_shardx_config(app_runtime.cfg)
+    if app_runtime.browser is not None and hasattr(app_runtime.browser, "configure_shardx"):
+        app_runtime.browser.configure_shardx(
+            api_url=effective["api_url"],
+            api_token=effective["api_token"],
+            api_secret=effective["api_secret"],
+            close_on_idle=effective["close_on_idle"],
+            auto_provision=effective["auto_provision"],
+            configured=effective["configured"],
+        )
+    return effective
+
+
+@router.get("/api/external-browsers/shardx/config")
+async def get_shardx_browser_config():
+    return public_shardx_config(app_runtime.cfg)
+
+
+@router.put("/api/external-browsers/shardx/config")
+async def update_shardx_browser_config(body: ShardXConfigIn):
+    try:
+        save_shardx_config(
+            api_url=body.api_url,
+            api_secret=body.api_secret,
+            api_token=body.api_token,
+            clear_api_secret=body.clear_api_secret,
+            clear_api_token=body.clear_api_token,
+            close_on_idle=body.close_on_idle,
+            auto_provision=body.auto_provision,
+            cfg=app_runtime.cfg,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    _configure_manager_from_shardx_config()
+    return {"ok": True, "config": public_shardx_config(app_runtime.cfg)}
+
+
+@router.post("/api/external-browsers/shardx/test")
+async def test_shardx_browser_connection(body: ShardXTestIn | None = None):
+    current = get_shardx_config(app_runtime.cfg)
+    try:
+        api_url = (
+            normalize_shardx_api_url(body.api_url)
+            if (body and body.api_url is not None and body.api_url.strip())
+            else current["api_url"]
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    api_token = (
+        body.api_token.strip()
+        if (body and body.api_token is not None and body.api_token.strip())
+        else current["api_token"]
+    )
+    api_secret = (
+        body.api_secret.strip()
+        if (body and body.api_secret is not None and body.api_secret.strip())
+        else current["api_secret"]
+    )
+    if not (api_token or api_secret):
+        raise HTTPException(
+            400,
+            "未检测到 ShardBrowser 自动化 API 密钥：请先在 ShardBrowser「设置 → 自动化 API」中启用，"
+            "或在上方填写 API Secret / Token",
+        )
+    client = ShardxClient(
+        api_url=api_url,
+        api_token=api_token,
+        api_secret=api_secret,
+        timeout=10.0,
+    )
+    try:
+        result = await client.status()
+    except (ShardxUnavailableError, ShardxError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return result
+
+
+@router.get("/api/external-browsers/shardx/profiles")
+async def list_shardx_profiles():
+    cfg = get_shardx_config(app_runtime.cfg)
+    if not (cfg["api_token"] or cfg["api_secret"]):
+        raise HTTPException(
+            400,
+            "ShardBrowser 自动化 API 尚未配置：请先在 ShardBrowser「设置 → 自动化 API」启用，"
+            "或在「账号管理 → 浏览器内核」中完成配置",
+        )
+    client = ShardxClient(
+        api_url=cfg["api_url"],
+        api_token=cfg["api_token"],
+        api_secret=cfg["api_secret"],
+    )
+    try:
+        profiles = await client.list_profiles()
+        running_rows = await client.list_running()
+    except (ShardxUnavailableError, ShardxError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    running_by_id = {
+        str(row.get("profile_id") or "").strip(): row
+        for row in running_rows
+        if str(row.get("profile_id") or "").strip()
+    }
+    bound_by_pid: dict[str, list[dict]] = {}
+    with get_session() as session:
+        rows = session.exec(
+            select(DouyinAccount).where(
+                DouyinAccount.browser_backend == SHARDX_BACKEND,
+                DouyinAccount.external_profile_id != "",
+            )
+        ).all()
+        for acc in rows:
+            pid = str(acc.external_profile_id or "").strip()
+            if not pid:
+                continue
+            bound_by_pid.setdefault(pid, []).append({
+                "id": acc.id,
+                "platform": acc.platform,
+                "nickname": acc.nickname or f"账号#{acc.id}",
+            })
+    for item in profiles:
+        pid = item["profile_id"]
+        live = running_by_id.get(pid)
+        if live:
+            item["running"] = True
+            if not item.get("pid"):
+                item["pid"] = live.get("pid")
+            if not item.get("cdp") and isinstance(live.get("cdp"), dict):
+                item["cdp"] = live.get("cdp")
+        item["bound_accounts"] = bound_by_pid.get(pid, [])
+    return {
+        "ok": True,
+        "api_url": cfg["api_url"],
+        "configured": bool(cfg["configured"]),
+        "profiles": profiles,
     }

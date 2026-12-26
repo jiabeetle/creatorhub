@@ -21,6 +21,9 @@ const adsProfileLabel = acc => {
   if (pid.length > 14) return `${pid.slice(0, 8)}…${pid.slice(-4)}`;
   return pid || "独立环境";
 };
+const externalBackendLabel = acc => acc?.browser_backend === "adspower" ? "AdsPower"
+  : (acc?.browser_backend === "shardx" ? "ShardBrowser" : "");
+const isExternalBackend = acc => Boolean(externalBackendLabel(acc));
 
 const HEALTH_FILTERS = [
   { key: "all", label: "全部账号", tone: "neutral" },
@@ -662,11 +665,11 @@ export function AccountMatrixCenter({ ctx }) {
       return;
     }
     const opts = typeof window.browserChoiceOptions === "function"
-      ? window.browserChoiceOptions(catalog, { localOnly: false, includeAdspower: false })
+      ? window.browserChoiceOptions(catalog, { localOnly: false, includeAdspower: false, includeShardx: true })
       : [{ value: "default", label: "跟随全局默认" }, { value: "local", label: "系统 Chrome / Patchright" }];
     const selected = await window.uiSelect?.({
       title: `批量切换浏览器内核（已选 ${selectedIds.size} 个账号）`,
-      hint: "支持批量切换本地 Chrome/Patchright 或 Fingerprint Chromium；AdsPower 需在单个账号中逐一绑定独立环境 ID。",
+      hint: "支持批量切换本地 Chrome/Patchright、Fingerprint Chromium 或 ShardBrowser（按账号自动创建/复用持久配置）；AdsPower 需在单个账号中逐一绑定独立环境 ID。",
       options: opts,
       value: "default",
     });
@@ -928,7 +931,7 @@ export function AccountMatrixCenter({ ctx }) {
     }
     items.push({ key: "fp", icon: "fingerprint", label: "设备指纹配置", onSelect: () => actions?.manageFingerprint?.(acc.id) });
     items.push({ key: "backend", icon: "settings", label: "切换浏览器内核", onSelect: () => actions?.setBrowserBackend?.(acc.id) });
-    if (acc.browser_backend === "fingerprint_chromium" || acc.browser_backend === "adspower") {
+    if (acc.browser_backend === "fingerprint_chromium" || isExternalBackend(acc)) {
       items.push({ key: "env-check", icon: "shield", label: "打开环境检测页", onSelect: () => actions?.checkEnvironment?.(acc.id) });
     }
     items.push({ type: "separator" });
@@ -1563,10 +1566,10 @@ export function AccountMatrixCenter({ ctx }) {
                                 </div>
 
                               <div className="mx-acc-env-line">
-                                {acc.browser_backend === "adspower" ? (
-                                  <span title={`网络代理与硬件指纹由 AdsPower 独立环境托管（ID: ${acc.external_profile_id || "-"}）`}>
+                                {isExternalBackend(acc) ? (
+                                  <span title={`网络代理与硬件指纹由 ${externalBackendLabel(acc)} 独立环境托管（ID: ${acc.external_profile_id || "-"}）${acc.has_proxy ? ` · 账号代理 ${acc.proxy}` : ""}`}>
                                     <Icon name="monitor" />
-                                    AdsPower · {adsProfileLabel(acc)}
+                                    {externalBackendLabel(acc)} · {adsProfileLabel(acc)}
                                   </span>
                                 ) : (
                                   <span title={(acc.proxy_warnings && acc.proxy_warnings.length) ? acc.proxy_warnings.join("；") : (acc.proxy || "当前走本机直连")}>
@@ -1714,9 +1717,9 @@ export function AccountMatrixCenter({ ctx }) {
                             : null}
                       </td>
                       <td>
-                        {acc.browser_backend === "adspower" ? (
-                          <div title={`网络与指纹由 AdsPower 环境托管（ID: ${acc.external_profile_id || "-"}）`}>
-                            <span className="mx-mini-tag info">AdsPower 托管</span>
+                        {isExternalBackend(acc) ? (
+                          <div title={`网络与指纹由 ${externalBackendLabel(acc)} 环境托管（ID: ${acc.external_profile_id || "-"}）`}>
+                            <span className="mx-mini-tag info">{externalBackendLabel(acc)} 托管</span>
                             <div className="mut" style={{ fontSize: "11px", marginTop: "2px" }}>
                               {adsProfileLabel(acc)}
                             </div>
@@ -1823,7 +1826,7 @@ export function AccountMatrixCenter({ ctx }) {
                   </div>
                   <div className="mx-bcard-main">
                     <b>{acc.display_name}</b>
-                    <small>{acc.group_name ? `${acc.group_name} · ` : ""}{acc.browser_backend === "adspower" ? `AdsPower · ${adsProfileLabel(acc)}` : (acc.has_proxy ? acc.proxy : "本机网络")}</small>
+                    <small>{acc.group_name ? `${acc.group_name} · ` : ""}{isExternalBackend(acc) ? `${externalBackendLabel(acc)} · ${adsProfileLabel(acc)}` : (acc.has_proxy ? acc.proxy : "本机网络")}</small>
                   </div>
                   <div className="mx-bcard-actions">
                     <button type="button" className="ghost sm" onClick={() => actions?.openBrowser?.(acc.id)}>

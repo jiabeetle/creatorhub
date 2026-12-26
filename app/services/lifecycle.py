@@ -19,6 +19,7 @@ from app.account_merge import (
     reconcile_platform_accounts,
 )
 from app.adspower_settings import get_adspower_config
+from app.services.shardx_settings import get_shardx_config
 from app.browser import BrowserManager
 from app.channels_settings import load_persisted_channels_settings
 from app.douyin_cli_settings import load_persisted_douyin_cli_settings
@@ -250,6 +251,7 @@ async def lifespan(app: FastAPI):
              if item.get("is_default") and item.get("enabled")), ""
         )
         adspower_cfg = get_adspower_config(app_runtime.cfg)
+        shardx_cfg = get_shardx_config(app_runtime.cfg)
         app_runtime.browser = BrowserManager(
             app_runtime.cfg.engine.user_agent, app_runtime.cfg.engine.profiles_dir,
             app_runtime.cfg.engine.max_live_contexts, native_ua_callback=login_sessions_service._persist_native_ua,
@@ -275,6 +277,12 @@ async def lifespan(app: FastAPI):
             adspower_api_url=adspower_cfg["api_url"],
             adspower_api_key=adspower_cfg["api_key"],
             adspower_close_on_idle=adspower_cfg["close_on_idle"],
+            shardx_api_url=shardx_cfg["api_url"],
+            shardx_api_token=shardx_cfg["api_token"],
+            shardx_api_secret=shardx_cfg["api_secret"],
+            shardx_close_on_idle=shardx_cfg["close_on_idle"],
+            shardx_auto_provision=shardx_cfg["auto_provision"],
+            shardx_configured=shardx_cfg["configured"],
             douyin_read_session_callback=login_sessions_service._persist_douyin_read_session,
         )
         await app_runtime.browser.start()

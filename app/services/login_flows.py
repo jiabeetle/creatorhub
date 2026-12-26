@@ -17,7 +17,7 @@ from app.account_merge import (
     reconcile_platform_accounts,
 )
 from app.browser import interactive_bilibili_login, interactive_channels_login, interactive_creator_login, interactive_facebook_login, interactive_instagram_login, interactive_ks_creator_login, interactive_ks_login, interactive_login, interactive_rednote_creator_login, interactive_rednote_login, interactive_tiktok_login, interactive_twitter_login, interactive_xhs_creator_login, interactive_xhs_login, interactive_youtube_login
-from app.browser.backends import ACCOUNT_BROWSER_BACKENDS, LOCAL_BACKEND
+from app.browser.backends import ACCOUNT_BROWSER_BACKENDS, LOCAL_BACKEND, is_external_browser_backend
 from app.browser.manager import format_browser_launch_error
 from app.browser.ip_fingerprint import derive_ip_fingerprint
 from app.db import get_session
@@ -67,6 +67,9 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
     fingerprint_fields = None
     is_fingerprint_environment = False
     is_adspower_login = False
+    is_shardx_login = False
+    is_external_login = False
+    identity = None
     login_environment = {}
     nm = ("小红书账号" if platform == "xhs"
           else "海外小红书账号" if platform == "rednote"
@@ -128,8 +131,14 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
             requested_backend = str(browser_backend or "default").strip().lower()
             if requested_backend not in ACCOUNT_BROWSER_BACKENDS:
                 requested_backend = "default"
-            ext_profile_id = str(external_profile_id or "").strip() if requested_backend == "adspower" else ""
-            ext_profile_name = str(external_profile_name or "").strip()[:120] if requested_backend == "adspower" else ""
+            ext_profile_id = (
+                str(external_profile_id or "").strip()
+                if is_external_browser_backend(requested_backend) else ""
+            )
+            ext_profile_name = (
+                str(external_profile_name or "").strip()[:120]
+                if is_external_browser_backend(requested_backend) else ""
+            )
             if requested_backend == "adspower":
                 proxy = ""
                 proxy_warning = ""
@@ -151,7 +160,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 browser_runtime_id = ""
                 fingerprint_overrides = None
             # 配置了代理或使用指纹内核时，探测真实出口归属地并对齐时区/语言/经纬度
-            if (proxy or is_fingerprint_environment) and effective_backend != "adspower":
+            if (proxy or is_fingerprint_environment) and not is_external_browser_backend(effective_backend):
                 geo = await proxies_service._proxy_geo(proxy, timeout=6)
                 if geo and geo.get("ip"):
                     fingerprint_fields = derive_ip_fingerprint(
@@ -204,15 +213,19 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
         login_environment = app_runtime.browser.environment_snapshot(identity, headless=False)
         if proxy_warning and isinstance(login_environment, dict):
             login_environment = {**login_environment, "proxy_warning": proxy_warning}
-        is_adspower_login = (
-            app_runtime.browser.effective_browser_backend(identity) == "adspower"
-        )
+        effective_login_backend = app_runtime.browser.effective_browser_backend(identity)
+        is_adspower_login = effective_login_backend == "adspower"
+        is_shardx_login = effective_login_backend == "shardx"
+        is_external_login = is_adspower_login or is_shardx_login
         app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
             status="opening", platform=platform, creator=creator,
             account_id=account_id, environment=login_environment,
             hint=(
                 "正在调用 AdsPower 启动环境窗口（首次启动新内核或代理检测可能需要 10~90 秒，请稍候）…"
-                if is_adspower_login else "正在启动独立浏览器窗口，请稍候…"
+                if is_adspower_login
+                else "正在连接 ShardBrowser（首次打开会自动创建并绑定代理与持久配置，可能需要 10~90 秒，请稍候）…"
+                if is_shardx_login
+                else "正在启动独立浏览器窗口，请稍候…"
             ),
             warning=proxy_warning)
 
@@ -229,8 +242,8 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 yield guarded
 
         async with _login_guard():
-            if is_adspower_login:
-                # 先真正拉起并附着 AdsPower CDP，再把前端状态切换为 waiting("浏览器已打开")
+            if is_external_login:
+                # 先真正拉起并附着外部指纹浏览器 CDP，再把前端状态切换为 waiting("浏览器已打开")
                 await app_runtime.browser.open_headed(identity, foreground=True)
                 login_environment = app_runtime.browser.environment_snapshot(identity, headless=False)
                 if proxy_warning and isinstance(login_environment, dict):
@@ -407,6 +420,10 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         browser_runtime_id=identity.browser_runtime_id,
                         external_profile_id=identity.external_profile_id,
                         external_profile_name=identity.external_profile_name,
+                        external_proxy_id=identity.external_proxy_id,
+                        external_proxy_signature=identity.external_proxy_signature,
+                        external_platform=identity.external_platform,
+                        external_fingerprint_json=identity.external_fingerprint_json,
                         identity_mode="native", ua=identity.ua or "",
                         viewport_w=new_fields["viewport_w"],
                         viewport_h=new_fields["viewport_h"],
@@ -524,6 +541,8 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 if callable(rebound):
                     await rebound(temporary_identity_key, acc_id)
                 identity.account_id = acc_id
+                # 首次登录已落库，后续清理流程不得再把该 ShardX 配置当作未提交临时资源删除。
+                identity.external_auto_created = False
 
             # 登录时已经选定并实际使用代理。先明确标记为“已绑定待检测”，
             # 再用同一个真实 BrowserContext 建立出口基线；探测失败不影响登录成功。
@@ -626,10 +645,17 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     warning=final_warning)
         else:
             if fresh_account and tmp_profile:   # 没建账号,清理临时 profile
-                try:
-                    await app_runtime.browser.close_context(identity.key)
-                except Exception:
-                    pass
+                if identity is not None:
+                    try:
+                        await app_runtime.browser.close_context(identity.key)
+                    except Exception:
+                        pass
+                    discard = getattr(app_runtime.browser, "discard_shardx_profile", None)
+                    if callable(discard):
+                        try:
+                            await discard(identity)
+                        except Exception:
+                            pass
                 shutil.rmtree(tmp_profile, ignore_errors=True)
             abort_reason = str(getattr(identity, "login_abort_reason", "") or "").strip().lower()
             if abort_reason == "closed":
@@ -649,10 +675,17 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
         else:
             _lg.exception("交互式登录失败 [%s, account=%s]", platform, account_id)
         if fresh_account and acc_id is None and tmp_profile:
-            try:
-                await app_runtime.browser.close_context(identity.key)
-            except Exception:
-                pass
+            if identity is not None:
+                try:
+                    await app_runtime.browser.close_context(identity.key)
+                except Exception:
+                    pass
+                discard = getattr(app_runtime.browser, "discard_shardx_profile", None)
+                if callable(discard):
+                    try:
+                        await discard(identity)
+                    except Exception:
+                        pass
             shutil.rmtree(tmp_profile, ignore_errors=True)
         app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
             status="error", platform=platform, creator=creator,
@@ -678,9 +711,12 @@ def _friendly_login_error(
 ) -> str:
     """Translate raw Playwright/Chromium network errors into actionable Chinese hints."""
     from ..browser.adspower import AdsPowerError, AdsPowerUnavailableError
+    from ..browser.shardx import ShardxError, ShardxUnavailableError
     raw = str(exc or "").strip()
     if isinstance(exc, (AdsPowerError, AdsPowerUnavailableError)):
         return raw or "AdsPower 连接或启动环境失败，请确认 AdsPower 客户端已启动、登录并开启 Local API。"
+    if isinstance(exc, (ShardxError, ShardxUnavailableError)):
+        return raw or "ShardBrowser 连接或启动配置失败，请确认 ShardBrowser / ShardX Launcher 已启动并在设置中启用自动化 API。"
     upper = raw.upper()
     pf = str(platform or "").strip().lower()
     domestic = pf in DOMESTIC_PLATFORMS
@@ -795,21 +831,22 @@ def _validate_login_browser_backend(
     if requested == "adspower":
         if not ext_id:
             raise HTTPException(400, "使用 AdsPower 登录时必须选择一个 AdsPower 环境")
-        if platform:
-            from sqlmodel import select
-            with get_session() as s:
-                conflict = s.exec(
-                    select(DouyinAccount).where(
-                        DouyinAccount.platform == platform,
-                        DouyinAccount.browser_backend == "adspower",
-                        DouyinAccount.external_profile_id == ext_id,
-                    )
-                ).first()
-                if conflict is not None:
-                    raise HTTPException(
-                        409,
-                        f"该 AdsPower 环境已绑定给同平台账号「{conflict.nickname or conflict.id}」，请更换环境或直接打开原账号重新登录",
-                    )
+    if requested in {"adspower", "shardx"} and ext_id and platform:
+        from sqlmodel import select
+        with get_session() as s:
+            conflict = s.exec(
+                select(DouyinAccount).where(
+                    DouyinAccount.platform == platform,
+                    DouyinAccount.browser_backend == requested,
+                    DouyinAccount.external_profile_id == ext_id,
+                )
+            ).first()
+            if conflict is not None:
+                label = "AdsPower 环境" if requested == "adspower" else "ShardBrowser 配置"
+                raise HTTPException(
+                    409,
+                    f"该 {label}已绑定给同平台账号「{conflict.nickname or conflict.id}」，请更换环境或直接打开原账号重新登录",
+                )
     status = browser_runtimes_service._browser_backend_status(requested, runtime_id)
     if not status["available"]:
         raise HTTPException(400, f"浏览器环境不可用：{status['detail']}")

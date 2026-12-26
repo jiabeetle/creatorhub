@@ -1116,16 +1116,18 @@ async function scanWatch(id) {
     if (r && r.async && r.queued) {
       queuedBg = true;
       if (r.task_key) _WATCHED_COMMENT_SCANS.add(r.task_key);
+      const extLabel = r.is_adspower ? "AdsPower" : "ShardBrowser";
+      const isExternalBrowser = Boolean(r.is_external_browser || r.is_adspower);
       _syncWatchScanBtnDom("comment", id, {
         status: "running",
-        phase_label: r.is_adspower
-          ? "正在通过 AdsPower 浏览器后台拉取评论区…"
+        phase_label: isExternalBrowser
+          ? `正在通过 ${extLabel} 浏览器后台拉取评论区…`
           : "正在后台拉取评论区…",
       });
       const msg = r.already_running
         ? "该评论监控已在后台抓取中，可在右上角「活动中心」查看实时进度"
-        : r.is_adspower
-          ? "已转入后台通过 AdsPower 浏览器抓取，不影响页面操作（右上角「活动中心」可看进度）"
+        : isExternalBrowser
+          ? `已转入后台通过 ${extLabel} 浏览器抓取，不影响页面操作（右上角「活动中心」可看进度）`
           : "已转入后台抓取评论，可在右上角「活动中心」查看实时进度";
       toast(msg, "info", 4500);
       return;

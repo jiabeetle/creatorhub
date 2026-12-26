@@ -1568,6 +1568,33 @@
   #uimodal .adsp-manual-panel { padding:10px 12px; }
   #uimodal .adsp-manual-panel .form-field { margin:0; }
   #uimodal .adsp-manual-panel input { font-size:12px; }
+  /* ── ShardBrowser（ShardX）配置面板与配置选择器 ── */
+  .shardx-config-grid {
+    grid-template-columns:minmax(165px,.72fr) minmax(185px,1.05fr) minmax(185px,1.05fr) auto;
+  }
+  @media (max-width: 1280px) {
+    .shardx-config-grid { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+    .shardx-config-grid .adsp-config-actions { grid-column:1 / -1; justify-content:flex-end; }
+  }
+  @media (max-width: 720px) {
+    .shardx-config-grid { grid-template-columns:minmax(0,1fr); }
+    .shardx-config-grid .adsp-config-actions { justify-content:stretch; }
+    .shardx-config-grid .adsp-config-actions button { flex:1 1 auto; }
+  }
+  #uimodal .shx-wrap { display:grid; gap:8px; }
+  #uimodal .shx-toolbar { display:flex; align-items:center; gap:6px; }
+  #uimodal .shx-toolbar .pxp-search { flex:1 1 170px; max-width:none; }
+  #uimodal .shx-refresh { min-height:30px; padding:4px 10px; font-size:11.5px; flex:0 0 auto; }
+  #uimodal .shx-list {
+    display:grid; gap:7px; max-height:216px; overflow-y:auto; overscroll-behavior:contain;
+    padding:1px 3px 2px 1px;
+  }
+  #uimodal .shx-item { cursor:pointer; }
+  #uimodal .shx-item.shx-disabled { cursor:not-allowed; opacity:.58; }
+  #uimodal .shx-item.shx-disabled:hover { border-color:var(--line-soft); background:var(--surface); }
+  #uimodal .shx-auto .pxp-name { max-width:none; }
+  #uimodal .shx-note { color:var(--mut-2); font-size:11px; line-height:1.5; }
+  #uimodal .shx-error { color:var(--warn); font-weight:550; }
   @media(max-width:600px) {
     .manage-toolbar input, .manage-toolbar select, .manage-toolbar .cs { flex:1 1 calc(50% - 8px); max-width:none; }
     .manage-toolbar input[type="search"] { min-width:0; }

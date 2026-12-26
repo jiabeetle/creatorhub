@@ -3225,9 +3225,9 @@ const ADSPOWER_REFERRAL_URL = "https://www.adspower.net/share/creatorhub";
 function browserChoiceParts(choice) {
   const parts = String(choice || "default").split("::");
   const backend = parts[0] || "default";
-  if (backend === "adspower") {
+  if (backend === "adspower" || backend === "shardx") {
     return {
-      backend: "adspower",
+      backend,
       runtimeId: "",
       externalProfileId: parts[1] || "",
       externalProfileName: parts.slice(2).join("::") || "",
@@ -3235,12 +3235,13 @@ function browserChoiceParts(choice) {
   }
   return { backend, runtimeId: parts[1] || "", externalProfileId: "", externalProfileName: "" };
 }
-function browserChoiceOptions(catalog, { localOnly = false, includeAdspower = true } = {}) {
+function browserChoiceOptions(catalog, { localOnly = false, includeAdspower = true, includeShardx = true } = {}) {
   const backends = catalog.backends || [];
   const defaultBackend = backends.find(item => item.name === catalog.default);
   const local = backends.find(item => item.name === "local");
   const fingerprint = backends.find(item => item.name === "fingerprint_chromium");
   const adspower = backends.find(item => item.name === "adspower");
+  const shardx = backends.find(item => item.name === "shardx");
   const runtimes = catalog.runtimes || [];
   const options = [];
   if (!localOnly || catalog.default === "local") options.push({
@@ -3267,6 +3268,11 @@ function browserChoiceOptions(catalog, { localOnly = false, includeAdspower = tr
     value: "adspower",
     label: "AdsPower（接管外部指纹环境）" + (adspower.available ? "" : ` · 不可用：${adspower.detail || "未配置"}`),
     disabled: !adspower.available,
+  });
+  if (!localOnly && includeShardx && shardx) options.push({
+    value: "shardx",
+    label: "ShardBrowser（ShardX 指纹浏览器 · 自动创建配置）" + (shardx.available ? "" : ` · 不可用：${shardx.detail || "未配置"}`),
+    disabled: !shardx.available,
   });
   return options;
 }
@@ -4276,6 +4282,248 @@ function mountAdspowerPickerControl(container, {
     emitSummary,
   };
 }
+function shardxShortId(profileId) {
+  const pid = String(profileId || "").trim();
+  if (pid.length <= 16) return pid;
+  return `${pid.slice(0, 8)}…${pid.slice(-4)}`;
+}
+function shardxProfileDisplay(item) {
+  const pid = String(item?.profile_id || item?.id || "").trim();
+  const rawName = String(item?.name || "").trim();
+  const folder = String(item?.folder || "").trim();
+  const notes = String(item?.notes || "").trim();
+  const running = Boolean(item?.running);
+  const title = rawName || `配置 ${shardxShortId(pid)}`;
+  const saveName = rawName || shardxShortId(pid);
+  const subParts = [];
+  if (pid) subParts.push(`ID ${shardxShortId(pid)}`);
+  if (folder) subParts.push(folder);
+  if (notes && notes !== title) subParts.push(notes);
+  subParts.push(item?.proxy_id ? "已绑定 ShardBrowser 代理" : "未绑定代理");
+  subParts.push(running ? "运行中" : "未运行");
+  return {
+    pid,
+    shortId: shardxShortId(pid),
+    title,
+    saveName,
+    folder,
+    notes,
+    running,
+    proxyBound: Boolean(item?.proxy_id),
+    subText: subParts.join(" · "),
+    searchHay: [rawName, title, pid, folder, notes, item?.proxy_id ? "代理" : ""]
+      .filter(Boolean).join(" ").toLowerCase(),
+  };
+}
+// ShardBrowser（ShardX）配置选择器：默认自动创建专属配置，也可接管已有持久配置。
+function mountShardxPickerControl(container, {
+  platform = PLATFORM,
+  excludeAccountId = null,
+  initialProfileId = "",
+  initialProfileName = "",
+  onSummary = null,
+} = {}) {
+  const pf = platform || "douyin";
+  const pfName = (typeof PF_NAME !== "undefined" && PF_NAME[pf]) ? PF_NAME[pf] : pf;
+  const excludeNum = excludeAccountId === null || excludeAccountId === undefined ? null : Number(excludeAccountId);
+  let profiles = [];
+  let loaded = false;
+  let loading = false;
+  let loadError = "";
+  let query = "";
+  let selectedId = String(initialProfileId || "").trim();
+  let selectedName = String(initialProfileName || "").trim();
+
+  container.innerHTML = `<div class="pxp-wrap shx-wrap">
+    <div class="shx-toolbar">
+      <input class="pxp-search shx-search" type="search" placeholder="搜索 ShardBrowser 配置名称、ID、分组或备注…" aria-label="搜索 ShardBrowser 配置" autocomplete="off">
+      <button type="button" class="ghost sm shx-refresh" title="重新从 ShardX Launcher Local API 读取配置列表">${ic("i-refresh")}刷新</button>
+    </div>
+    <div class="shx-list" role="listbox" aria-label="ShardBrowser 配置列表"></div>
+    <div class="shx-note">留空或选择「自动创建」时，账号首次打开/登录会由 ShardX Launcher 自动创建持久配置并绑定账号代理；也可选择 ShardBrowser 中已有配置直接复用其登录态与代理。</div>
+  </div>`;
+
+  const searchInp = container.querySelector(".shx-search");
+  const refreshBtn = container.querySelector(".shx-refresh");
+  const listEl = container.querySelector(".shx-list");
+
+  const boundStateFor = item => {
+    const allBound = Array.isArray(item.bound_accounts) ? item.bound_accounts : [];
+    const boundSelf = excludeNum !== null
+      ? allBound.find(b => b.platform === pf && Number(b.id) === excludeNum) || null
+      : null;
+    const boundSameOther = allBound.find(
+      b => b.platform === pf && (excludeNum === null || Number(b.id) !== excludeNum)
+    ) || null;
+    const boundOtherPf = allBound.filter(b => b.platform !== pf);
+    return { boundSelf, boundSameOther, boundOtherPf };
+  };
+
+  const selectedProfile = () => profiles.find(p => p.profile_id === selectedId) || null;
+
+  const emitSummary = () => {
+    if (typeof onSummary !== "function") return;
+    if (!selectedId) {
+      onSummary("ShardBrowser：首次打开时自动创建并绑定专属持久配置（代理与指纹由 ShardBrowser 托管）");
+      return;
+    }
+    const found = selectedProfile();
+    if (found) {
+      const m = shardxProfileDisplay(found);
+      onSummary(`已选 ShardBrowser 配置：${m.title}${m.running ? " · 运行中" : ""}`);
+    } else {
+      onSummary(`已绑定 ShardBrowser 配置：${selectedName || shardxShortId(selectedId)}`);
+    }
+  };
+
+  const render = () => {
+    const decorated = profiles.map((item, idx) => ({
+      item,
+      idx,
+      meta: shardxProfileDisplay(item),
+      bound: boundStateFor(item),
+    }));
+    const q = query.trim().toLowerCase();
+    const filtered = decorated.filter(({ meta }) => !q || meta.searchHay.includes(q));
+    if (refreshBtn) refreshBtn.disabled = loading;
+    if (searchInp) searchInp.disabled = loading && !loaded;
+
+    const autoSel = !selectedId;
+    let html = `<div class="pxp-item shx-item shx-auto ${autoSel ? "selected" : ""}" data-shx-id="" role="option" tabindex="0" aria-selected="${autoSel ? "true" : "false"}">
+      <div class="pxp-main">
+        <span class="pxp-radio" aria-hidden="true"></span>
+        <div class="pxp-copy">
+          <div class="pxp-title-line">
+            <span class="pxp-name">自动创建专属持久配置（推荐）</span>
+          </div>
+          <div class="pxp-sub-line" title="首次打开时按账号代理与平台指纹自动创建 ShardBrowser 持久配置并绑定；已有绑定会继续复用">首次打开时自动创建并绑定；已有绑定会继续复用</div>
+        </div>
+      </div>
+      <div class="pxp-badges"><span class="pill active bare">自动供给</span></div>
+    </div>`;
+
+    if (loaded && selectedId && !selectedProfile()) {
+      html += `<div class="pxp-item shx-item selected shx-missing" role="option" tabindex="0" aria-selected="true">
+        <div class="pxp-main">
+          <span class="pxp-radio" aria-hidden="true"></span>
+          <div class="pxp-copy">
+            <div class="pxp-title-line"><span class="pxp-name">${esc(selectedName || shardxShortId(selectedId))}</span></div>
+            <div class="pxp-sub-line">原绑定配置不在当前列表，下次打开时会自动重建同名配置</div>
+          </div>
+        </div>
+        <div class="pxp-badges"><span class="pill pending bare">原绑定</span></div>
+      </div>`;
+    }
+
+    if (loading && !loaded) {
+      html += `<div class="pxp-empty"><span>正在连接 ShardX Launcher 读取配置列表…</span></div>`;
+    } else if (loadError) {
+      html += `<div class="pxp-empty">
+        <span class="shx-error">无法读取 ShardBrowser 配置：${esc(loadError)}</span>
+        <span class="mut" style="font-size:11px">仍可使用上方「自动创建专属持久配置」；如需接管已有配置，请确认 ShardBrowser 已启动并启用自动化 API。</span>
+        <button type="button" class="ghost sm shx-retry">${ic("i-refresh")}重新连接</button>
+      </div>`;
+    } else if (loaded && !decorated.length) {
+      html += `<div class="pxp-empty"><span>ShardBrowser 中还没有持久配置</span><span class="mut" style="font-size:11px">直接使用上方「自动创建专属持久配置」即可，首次打开账号时会自动创建。</span></div>`;
+    } else if (loaded && !filtered.length) {
+      html += `<div class="pxp-empty"><span>没有匹配「${esc(query.trim())}」的 ShardBrowser 配置</span></div>`;
+    } else {
+      const sorted = filtered.slice().sort((a, b) => {
+        const rank = x => (x.bound.boundSelf ? 0 : (x.bound.boundSameOther ? 2 : 1));
+        return rank(a) - rank(b) || a.idx - b.idx;
+      });
+      html += sorted.map(({ meta, bound }) => {
+        const isSel = meta.pid === selectedId && !bound.boundSameOther;
+        const isDis = Boolean(bound.boundSameOther);
+        const curBadge = bound.boundSelf ? `<span class="pill downloading bare">当前绑定</span>` : "";
+        const sameBadge = bound.boundSameOther
+          ? `<span class="pill bare" title="同平台已绑定账号：${esc(bound.boundSameOther.nickname)}">已绑 · ${esc(bound.boundSameOther.nickname)}</span>`
+          : "";
+        const otherBadge = bound.boundOtherPf.length
+          ? `<span class="pill bare" title="已绑定其他平台：${esc(bound.boundOtherPf.map(b => `${(typeof PF_NAME !== "undefined" && PF_NAME[b.platform]) || b.platform}·${b.nickname}`).join("、"))}">跨平台(${bound.boundOtherPf.length})</span>`
+          : "";
+        const runBadge = meta.running
+          ? `<span class="pill active bare">运行中</span>`
+          : `<span class="pill bare">未运行</span>`;
+        const cls = ["pxp-item", "shx-item", isSel ? "selected" : "", isDis ? "shx-disabled" : ""]
+          .filter(Boolean).join(" ");
+        return `<div class="${cls}" data-shx-id="${esc(meta.pid)}" role="option" tabindex="${isDis ? "-1" : "0"}" aria-selected="${isSel ? "true" : "false"}" aria-disabled="${isDis ? "true" : "false"}">
+          <div class="pxp-main">
+            <span class="pxp-radio" aria-hidden="true"></span>
+            <div class="pxp-copy">
+              <div class="pxp-title-line">
+                <span class="pxp-name" title="${esc(meta.title)}">${esc(meta.title)}</span>
+                ${meta.proxyBound ? `<span class="pill active bare">代理</span>` : ""}
+              </div>
+              <div class="pxp-sub-line" title="${esc(meta.pid)} · ${esc(meta.subText)}">${esc(meta.subText)}</div>
+            </div>
+          </div>
+          <div class="pxp-badges">${curBadge}${sameBadge}${otherBadge}${runBadge}</div>
+        </div>`;
+      }).join("");
+    }
+    listEl.innerHTML = html;
+
+    const retryBtn = listEl.querySelector(".shx-retry");
+    if (retryBtn) retryBtn.onclick = () => fetchProfiles(true);
+    listEl.querySelectorAll("[data-shx-id]").forEach(row => {
+      if (row.getAttribute("aria-disabled") === "true") return;
+      const pick = () => {
+        const pid = row.dataset.shxId || "";
+        const found = profiles.find(p => p.profile_id === pid);
+        selectedId = pid;
+        selectedName = pid ? (found ? shardxProfileDisplay(found).saveName : "") : "";
+        render();
+      };
+      row.addEventListener("click", pick);
+      row.addEventListener("keydown", ev => {
+        if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); ev.stopPropagation(); pick(); }
+      });
+    });
+    if (searchInp && searchInp.value !== query) searchInp.value = query;
+    emitSummary();
+  };
+
+  const fetchProfiles = async (force = false) => {
+    if (loading || (loaded && !force)) return;
+    loading = true;
+    loadError = "";
+    render();
+    try {
+      const res = await api("/api/external-browsers/shardx/profiles");
+      profiles = Array.isArray(res.profiles) ? res.profiles : [];
+      loaded = true;
+      loadError = "";
+    } catch (err) {
+      loadError = err.message || "连接失败";
+    } finally {
+      loading = false;
+      render();
+    }
+  };
+
+  if (searchInp) {
+    searchInp.addEventListener("input", () => { query = searchInp.value; render(); });
+    searchInp.addEventListener("keydown", ev => { if (ev.key === "Enter") ev.preventDefault(); });
+  }
+  if (refreshBtn) refreshBtn.addEventListener("click", () => fetchProfiles(true));
+
+  render();
+  return {
+    ensureLoaded: () => fetchProfiles(false),
+    refresh: () => fetchProfiles(true),
+    getValue() {
+      const pid = String(selectedId || "").trim();
+      const found = profiles.find(p => p.profile_id === pid);
+      return {
+        profileId: pid,
+        profileName: pid ? (selectedName || (found ? shardxProfileDisplay(found).saveName : "")) : "",
+        mode: pid ? "existing" : "auto",
+      };
+    },
+    emitSummary,
+  };
+}
 // 扫码前一体化环境与代理配置：将「选浏览器内核 + 指纹模式 + 选代理」合并为单步弹窗
 async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
   const pf = platform || "douyin";
@@ -4293,9 +4541,10 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     toast("读取登录环境失败：" + e.message, "err");
     return null;
   }
-  const backendOpts = browserChoiceOptions(catalog, { localOnly: false, includeAdspower: true });
-  const initialRaw = browserChoiceParts(preLoginBrowserBackend).backend === "adspower"
-    ? "adspower" : preLoginBrowserBackend;
+  const backendOpts = browserChoiceOptions(catalog, { localOnly: false, includeAdspower: true, includeShardx: true });
+  const initialParts = browserChoiceParts(preLoginBrowserBackend);
+  const initialRaw = (initialParts.backend === "adspower" || initialParts.backend === "shardx")
+    ? initialParts.backend : preLoginBrowserBackend;
   const initialBackend = initialRaw;
   const effectiveFor = val => {
     const parts = browserChoiceParts(val);
@@ -4317,8 +4566,8 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
           ${backendOpts.map(o => `<option value="${esc(o.value)}"${o.value === initialBackend ? " selected" : ""}${o.disabled ? " disabled" : ""}>${esc(o.label)}</option>`).join("")}
         </select>
         <p class="prelogin-env-hint">${isXhs
-          ? "单号推荐使用系统 Chrome/CDP 原生环境；同机多小红书号推荐 Fingerprint Chromium 或直接接管 AdsPower 独立环境。"
-          : "扫码、Cookie 落地与后续任务共用同一独立 Profile，确保登录态与环境一致。"}</p>
+          ? "单号推荐使用系统 Chrome/CDP 原生环境；同机多小红书号推荐 Fingerprint Chromium，或接管 AdsPower / ShardBrowser 独立环境。"
+          : "扫码、Cookie 落地与后续任务共用同一独立环境，确保登录态与环境一致。"}</p>
         <p class="prelogin-env-hint" id="pl-compat-note" hidden style="color:var(--warn,#d97706)"></p>
         <div class="prelogin-fp-row" id="pl-fp-row" hidden>
           <div>
@@ -4338,6 +4587,13 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
         </div>
         <div id="pl-adspower-mount"></div>
       </div>
+      <div class="prelogin-section" id="pl-shardx-section" hidden style="margin-bottom:0">
+        <div class="prelogin-sec-head">
+          <span class="prelogin-sec-title">${ic("i-monitor")}<span>ShardBrowser 配置（可选）</span></span>
+          <span class="mut" style="font-size:11px">默认自动创建并绑定专属持久配置</span>
+        </div>
+        <div id="pl-shardx-mount"></div>
+      </div>
       <div class="prelogin-section" id="pl-proxy-section" style="margin-bottom:0">
         <div class="prelogin-sec-head">
           <span class="prelogin-sec-title">${ic("i-globe")}<span>本次登录使用的代理</span></span>
@@ -4351,12 +4607,21 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     const fpRow = $("pl-fp-row");
     const compatNoteEl = $("pl-compat-note");
     const adsSection = $("pl-adspower-section");
+    const shardxSection = $("pl-shardx-section");
     const proxySection = $("pl-proxy-section");
 
     const adsPicker = mountAdspowerPickerControl($("pl-adspower-mount"), {
       platform: pf,
       onSummary: text => {
         if (!_uiBusy && $("ui-feedback") && effectiveFor(backendSel.value) === "adspower") {
+          uiEditorNotice(text, false);
+        }
+      },
+    });
+    const shardxPicker = mountShardxPickerControl($("pl-shardx-mount"), {
+      platform: pf,
+      onSummary: text => {
+        if (!_uiBusy && $("ui-feedback") && effectiveFor(backendSel.value) === "shardx") {
           uiEditorNotice(text, false);
         }
       },
@@ -4373,10 +4638,13 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
       const eff = effectiveFor(backendSel.value);
       const isFp = eff === "fingerprint_chromium";
       const isAds = eff === "adspower";
+      const isShardx = eff === "shardx";
       if (fpRow) fpRow.hidden = !isFp;
       if (adsSection) adsSection.hidden = !isAds;
+      if (shardxSection) shardxSection.hidden = !isShardx;
       if (proxySection) proxySection.hidden = isAds;
       if (isAds) adsPicker.ensureLoaded();
+      if (isShardx) shardxPicker.ensureLoaded();
       if (compatNoteEl) {
         const rt = selectedRuntimeFor(backendSel.value);
         const note = rt && rt.compat_note ? String(rt.compat_note) : "";
@@ -4386,6 +4654,8 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
       if (!_uiBusy && $("ui-feedback")) {
         if (isAds) {
           adsPicker.emitSummary();
+        } else if (isShardx) {
+          shardxPicker.emitSummary();
         } else if (latestSummary) {
           uiEditorNotice(latestSummary, false);
         }
@@ -4394,7 +4664,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
       if (okBtn && !_uiBusy) {
         const nextTxt = (isFp && fpMode === "custom")
           ? "下一步：配置指纹"
-          : (isAds ? "启动 AdsPower 并登录" : "开始扫码登录");
+          : (isAds ? "启动 AdsPower 并登录" : (isShardx ? "启动 ShardBrowser 并登录" : "开始扫码登录"));
         okBtn.innerHTML = `<svg aria-hidden="true"><use href="#${(isFp && fpMode === "custom") ? "i-fingerprint" : "i-qr"}"/></svg>${esc(nextTxt)}`;
       }
     };
@@ -4415,7 +4685,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
       isAccountEdit: false,
       onSummary: text => {
         latestSummary = text;
-        if (!_uiBusy && $("ui-feedback") && effectiveFor(backendSel.value) !== "adspower") {
+        if (!_uiBusy && $("ui-feedback") && !["adspower", "shardx"].includes(effectiveFor(backendSel.value))) {
           uiEditorNotice(text, false);
         }
       },
@@ -4425,15 +4695,24 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
       const eff = effectiveFor(backendSel.value);
       let resolvedBackend = backendSel.value;
       let adsId = "";
+      let shardxId = "";
       if (eff === "adspower") {
         const picked = adsPicker.getValue();
         adsId = picked.profileId;
         resolvedBackend = `adspower::${picked.profileId}::${picked.profileName}`;
+      } else if (eff === "shardx") {
+        const picked = shardxPicker.getValue();
+        shardxId = picked.profileId;
+        resolvedBackend = picked.profileId
+          ? `shardx::${picked.profileId}::${picked.profileName}`
+          : "shardx";
       }
       return {
         browserBackend: resolvedBackend,
         isAdsPower: eff === "adspower",
+        isShardX: eff === "shardx",
         adsId,
+        shardxId,
         fpMode: eff === "fingerprint_chromium" ? fpMode : "off",
         choice: eff === "adspower" ? { proxy: "", mode: "direct" } : picker.getValue(),
       };
@@ -4464,7 +4743,9 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
   });
 
   if (!result) return null;
-  preLoginBrowserBackend = result.isAdsPower ? "adspower" : result.browserBackend;
+  preLoginBrowserBackend = result.isAdsPower
+    ? "adspower"
+    : (result.isShardX ? "shardx" : result.browserBackend);
   if (!result.isAdsPower) notifyProxyChoiceRisk(result.choice, pf);
   let fingerprint = "";
   if (result.fpMode === "custom") {
@@ -4482,7 +4763,7 @@ function loginStartUrl(path, proxy, browserBackend) {
   let url = path + "?proxy=" + encodeURIComponent(choice.backend === "adspower" ? "" : proxy)
     + "&browser_backend=" + encodeURIComponent(choice.backend)
     + "&browser_runtime_id=" + encodeURIComponent(choice.runtimeId);
-  if (choice.backend === "adspower" && choice.externalProfileId) {
+  if ((choice.backend === "adspower" || choice.backend === "shardx") && choice.externalProfileId) {
     url += "&external_profile_id=" + encodeURIComponent(choice.externalProfileId)
       + "&external_profile_name=" + encodeURIComponent(choice.externalProfileName || "");
   }
@@ -4540,7 +4821,9 @@ function loginEnvironmentText(env) {
   if (env.runtime_version && !text.includes(env.runtime_version)) text += " · " + env.runtime_version;
   text += env.browser === "adspower"
     ? " · 环境独立代理/指纹"
-    : (env.has_proxy ? " · 账号代理" : " · 本机直连");
+    : env.browser === "shardx"
+      ? " · ShardBrowser 代理/指纹托管"
+      : (env.has_proxy ? " · 账号代理" : " · 本机直连");
   if (env.fallback_reason) text += "（" + env.fallback_reason + "）";
   return text;
 }
@@ -4656,6 +4939,8 @@ async function startXhsLogin() {
       toast("已有扫码窗口，已切换到前台", "info");
     } else if (browserChoiceParts(browserBackend).backend === "adspower") {
       $("qrstatus").innerHTML = `${ic("i-refresh")} <b>正在调用 AdsPower 启动环境窗口…</b><br>首次启动新内核或代理测速可能需要 10~90 秒，窗口拉起后会自动打开小红书页面。`;
+    } else if (browserChoiceParts(browserBackend).backend === "shardx") {
+      $("qrstatus").innerHTML = `${ic("i-refresh")} <b>正在调用 ShardBrowser 启动配置窗口…</b><br>首次打开会自动创建或绑定持久配置与代理，可能需要 10~90 秒，窗口拉起后会自动打开小红书页面。`;
     } else {
       $("qrstatus").innerHTML = `${ic("i-refresh")} <b>正在启动小红书登录窗口…</b><br>窗口弹出后请在页面中点击「登录」并使用小红书 App 扫码，成功后会自动顺带同步创作者中心会话，无需二次登录。`;
     }
@@ -5562,8 +5847,13 @@ async function refreshAccounts({ quiet = false } = {}) {
       ? `<div class="ic-text" style="font-size:11px;margin-top:3px;color:var(--warn)">${ic("i-info")}${esc(pxWarnTitle)}</div>`
       : "";
     const isAdsPower = a.browser_backend === "adspower";
+    const isShardx = a.browser_backend === "shardx";
+    const isExternalBrowser = isAdsPower || isShardx;
+    const extBackendLabel = isShardx ? "ShardBrowser" : "AdsPower";
     const adsShortId = typeof adspowerShortId === "function"
-      ? adspowerShortId(a.external_profile_id)
+      ? (isShardx && typeof shardxShortId === "function"
+          ? shardxShortId(a.external_profile_id)
+          : adspowerShortId(a.external_profile_id))
       : String(a.external_profile_id || "");
     const adsDisplayName = (a.external_profile_name && a.external_profile_name !== a.external_profile_id)
       ? a.external_profile_name
@@ -5571,26 +5861,26 @@ async function refreshAccounts({ quiet = false } = {}) {
     const proxyLine = isAdsPower
       ? `<div class="mut" style="font-size:11px;margin-top:2px">网络与代理 <span class="pill active">AdsPower 环境托管</span>（${esc(adsDisplayName)}）</div>`
       : a.has_proxy
-      ? `<div class="mut" style="font-size:11px;margin-top:2px">代理 <code>${esc(a.proxy)}</code> <span class="pill ${pxCls}">${pxText[a.proxy_status] || a.proxy_status}</span> ${sharedBadge}</div>${proxyWarnDetail}`
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">代理 <code>${esc(a.proxy)}</code> <span class="pill ${pxCls}">${pxText[a.proxy_status] || a.proxy_status}</span> ${sharedBadge}${isShardx ? ' <span class="pill active bare">ShardBrowser 代理绑定</span>' : ""}</div>${proxyWarnDetail}`
       : `<div class="ic-text" style="font-size:11px;margin-top:2px;color:var(--warn)">${ic("i-info")}${esc(pxWarnTitle || "未配置代理（当前走本机直连；不拦截任务，同平台多账号建议配置独立代理防关联）")}</div>`;
     const browserLine = a.environment
       ? `<div class="mut" style="font-size:11px;margin-top:2px">浏览器 ${esc(loginEnvironmentText(a.environment))}</div>`
       : "";
     const fingerprintPlace = [a.fingerprint_country, a.fingerprint_region, a.fingerprint_city]
       .filter(Boolean).join(" · ");
-    const fingerprintLine = isAdsPower
-      ? `<div class="mut" style="font-size:11px;margin-top:2px">指纹与 WebRTC <span class="pill active">AdsPower 内核托管</span> · ID <code title="${esc(a.external_profile_id || "")}">${esc(adsShortId || "-")}</code></div>`
+    const fingerprintLine = isExternalBrowser
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">指纹与 WebRTC <span class="pill active">${esc(extBackendLabel)} 内核托管</span> · ID <code title="${esc(a.external_profile_id || "")}">${esc(adsShortId || "-")}</code></div>`
       : a.fingerprint_ip
       ? `<div class="mut" style="font-size:11px;margin-top:2px">指纹 ${esc(a.fingerprint_id || "-")} · IP ${esc(a.fingerprint_ip)} · ${esc(fingerprintPlace || a.fingerprint_timezone || "未知地区")}${a.exit_ip && !a.fingerprint_ip_matches_exit ? ' <span class="pill invalid">与当前出口不一致</span>' : ""}</div>`
       : `<div class="mut" style="font-size:11px;margin-top:2px">指纹尚未按出口 IP 生成</div>`;
-    const isolationLine = isAdsPower
-      ? `<div class="mut" style="font-size:11px;margin-top:2px">环境隔离 <span class="pill active" title="${esc(a.external_profile_id || "")}">AdsPower 独立环境 ${esc(adsDisplayName)}</span></div>`
+    const isolationLine = isExternalBrowser
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">环境隔离 <span class="pill active" title="${esc(a.external_profile_id || "")}">${esc(extBackendLabel)} 独立${isShardx ? "配置" : "环境"} ${esc(adsDisplayName)}</span></div>`
       : a.profile_isolated
       ? `<div class="mut" style="font-size:11px;margin-top:2px">环境隔离 <span class="pill active">独立 Profile ${esc(a.profile_isolation_id || "")}</span></div>`
       : `<div class="ic-text" style="font-size:11px;margin-top:2px;color:var(--danger)">${ic("i-info")}环境隔离异常：Profile 与其他账号重复或尚未分配</div>`;
     const environmentCheck = a.environment_check;
     const checkLine = environmentCheck && environmentCheck.enabled
-      ? `<div class="mut" style="font-size:11px;margin-top:2px">环境体检 <span class="pill ${environmentCheck.required ? "pending" : "active"}">${environmentCheck.required ? "待打开" : (isAdsPower ? "可手动体检" : "已提示")}</span>${environmentCheck.last_opened_at ? ` · ${new Date(environmentCheck.last_opened_at).toLocaleString()}` : (isAdsPower ? " · 支持随时打开 BrowserScan 自检" : " · 新环境首次启动自动打开")}</div>`
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">环境体检 <span class="pill ${environmentCheck.required ? "pending" : "active"}">${environmentCheck.required ? "待打开" : (isExternalBrowser ? "可手动体检" : "已提示")}</span>${environmentCheck.last_opened_at ? ` · ${new Date(environmentCheck.last_opened_at).toLocaleString()}` : (isExternalBrowser ? " · 支持随时打开 BrowserScan 自检" : " · 新环境首次启动自动打开")}</div>`
       : "";
     const reloginButton = isXhs && !a.has_read_login
       ? `<button class="sm warning-action" onclick="relogin(${a.id},'read')">补读取登录</button>`
@@ -5608,7 +5898,7 @@ async function refreshAccounts({ quiet = false } = {}) {
           <div>
             <button type="button" class="wb-account-name" data-account-detail="${a.id}" aria-haspopup="dialog">${esc(a.nickname || "未命名账号")}${ic("i-next")}</button>
             <div class="wb-account-meta">${idline || `账号 #${a.id}`} · ${a.monitor_count || 0} 个监控</div>
-            <div class="wb-account-pills">${pill}${isAdsPower ? `<span class="pill active" title="网络与硬件指纹由 AdsPower 独立环境托管（ID: ${esc(a.external_profile_id || "-")}）">AdsPower · ${esc(adsDisplayName)}</span>` : (!a.has_proxy ? directPill : `<span class="pill ${pxCls}">${pxText[a.proxy_status] || "代理状态未知"}</span>${sharedBadge}`)}</div>
+            <div class="wb-account-pills">${pill}${isExternalBrowser ? `<span class="pill active" title="网络与硬件指纹由 ${esc(extBackendLabel)} 独立环境托管（ID: ${esc(a.external_profile_id || "-")}）">${esc(extBackendLabel)} · ${esc(adsDisplayName)}</span>` : (!a.has_proxy ? directPill : `<span class="pill ${pxCls}">${pxText[a.proxy_status] || "代理状态未知"}</span>${sharedBadge}`)}</div>
           </div>
         </div>
         <div data-account-info hidden><div class="wb-inspector-block"><h3>账号资料</h3><p>${idline}</p><p>${esc(detail)}</p></div>
@@ -8697,9 +8987,9 @@ async function setBrowserBackend(id) {
     return;
   }
   const isXhs = account.platform === "xhs";
-  const options = browserChoiceOptions(catalog, { localOnly: false, includeAdspower: true });
-  const currentChoice = account.browser_backend === "adspower"
-    ? "adspower"
+  const options = browserChoiceOptions(catalog, { localOnly: false, includeAdspower: true, includeShardx: true });
+  const currentChoice = (account.browser_backend === "adspower" || account.browser_backend === "shardx")
+    ? account.browser_backend
     : account.browser_backend === "fingerprint_chromium" && account.browser_runtime_id
       ? `fingerprint_chromium::${account.browser_runtime_id}`
       : (account.browser_backend || "default");
@@ -8721,38 +9011,65 @@ async function setBrowserBackend(id) {
           <a class="adsp-inline-link" style="font-size:11px" href="${ADSPOWER_REFERRAL_URL}" target="_blank" rel="noopener noreferrer">获取 AdsPower ${ic("i-external")}</a>
         </div>
         <div id="acc-be-ads-mount"></div>
+      </div>
+      <div class="prelogin-section" id="acc-be-shardx-box" hidden style="margin-bottom:0">
+        <div class="prelogin-sec-head">
+          <span class="prelogin-sec-title">${ic("i-monitor")}<span>绑定 ShardBrowser 配置（可选）</span></span>
+          <span class="mut" style="font-size:11px">留空则自动创建专属持久配置</span>
+        </div>
+        <div id="acc-be-shardx-mount"></div>
       </div>`;
     const sel = $("acc-be-select");
     const adsBox = $("acc-be-ads-box");
+    const shardxBox = $("acc-be-shardx-box");
     enhanceSelect(sel);
 
     const adsPicker = mountAdspowerPickerControl($("acc-be-ads-mount"), {
       platform: account.platform,
       excludeAccountId: account.id,
-      initialProfileId: account.external_profile_id || "",
-      initialProfileName: account.external_profile_name || "",
+      initialProfileId: account.browser_backend === "adspower" ? (account.external_profile_id || "") : "",
+      initialProfileName: account.browser_backend === "adspower" ? (account.external_profile_name || "") : "",
       onSummary: text => {
         if (!_uiBusy && $("ui-feedback") && browserChoiceParts(sel.value).backend === "adspower") {
           uiEditorNotice(text, false);
         }
       },
     });
+    const shardxPicker = mountShardxPickerControl($("acc-be-shardx-mount"), {
+      platform: account.platform,
+      excludeAccountId: account.id,
+      initialProfileId: account.browser_backend === "shardx" ? (account.external_profile_id || "") : "",
+      initialProfileName: account.browser_backend === "shardx" ? (account.external_profile_name || "") : "",
+      onSummary: text => {
+        if (!_uiBusy && $("ui-feedback") && browserChoiceParts(sel.value).backend === "shardx") {
+          uiEditorNotice(text, false);
+        }
+      },
+    });
 
-    const syncAdsBox = () => {
-      const isAds = browserChoiceParts(sel.value).backend === "adspower";
+    const syncExternalBoxes = () => {
+      const backend = browserChoiceParts(sel.value).backend;
+      const isAds = backend === "adspower";
+      const isShardx = backend === "shardx";
       adsBox.hidden = !isAds;
+      shardxBox.hidden = !isShardx;
       if (isAds) {
         adsPicker.ensureLoaded();
         adsPicker.emitSummary();
+      } else if (isShardx) {
+        shardxPicker.ensureLoaded();
+        shardxPicker.emitSummary();
       } else if (!$("ui-feedback")?.hidden && !_uiBusy && $("ui-feedback")) {
         uiEditorNotice("", false);
       }
     };
-    sel.addEventListener("change", syncAdsBox);
+    sel.addEventListener("change", syncExternalBoxes);
 
     _uiGetVal = () => {
       const choice = browserChoiceParts(sel.value);
-      const picked = choice.backend === "adspower" ? adsPicker.getValue() : { profileId: "", profileName: "" };
+      const picked = choice.backend === "adspower"
+        ? adsPicker.getValue()
+        : (choice.backend === "shardx" ? shardxPicker.getValue() : { profileId: "", profileName: "" });
       return {
         browser_backend: choice.backend,
         browser_runtime_id: choice.runtimeId,
@@ -8763,7 +9080,7 @@ async function setBrowserBackend(id) {
     _uiOpen(
       "账号浏览器环境",
       isXhs
-        ? `${account.nickname} · 单号推荐系统 Chrome/CDP；多号推荐 Fingerprint Chromium 或绑定 AdsPower 独立环境。`
+        ? `${account.nickname} · 单号推荐系统 Chrome/CDP；多号推荐 Fingerprint Chromium，或绑定 AdsPower / ShardBrowser 独立环境。`
         : `${account.nickname} · 切换时会关闭该账号当前浏览器，下次任务使用新内核。`,
       {
         okText: "保存切换",
@@ -8775,7 +9092,7 @@ async function setBrowserBackend(id) {
         },
       },
     );
-    syncAdsBox();
+    syncExternalBoxes();
   });
   if (!payload) return;
   try {
@@ -9051,8 +9368,340 @@ async function importAdspowerAccount(profileId, profileName, button) {
   });
 }
 
+let SHARDX_PROFILES = [];
+let SHARDX_SAVED_CFG = {
+  api_url: "http://127.0.0.1:40325",
+  api_token_set: false,
+  api_secret_set: false,
+  api_token_saved: false,
+  api_secret_saved: false,
+  configured: false,
+  launcher_detected: false,
+  launcher_api_enabled: false,
+  launcher_settings_path: "",
+  close_on_idle: true,
+  auto_provision: true,
+};
+
+function _shardxUrlKey(raw) {
+  let value = String(raw || "").trim();
+  if (!value) return "";
+  if (!value.includes("://")) value = "http://" + value;
+  return value.replace(/\/+$/, "");
+}
+
+function _readShardxFormState() {
+  const urlInput = $("shardx-api-url");
+  const secretInput = $("shardx-api-secret");
+  const tokenInput = $("shardx-api-token");
+  const closeEl = $("shardx-close-idle");
+  const autoEl = $("shardx-auto-provision");
+  return {
+    apiUrl: String((urlInput || {}).value || "").trim(),
+    apiSecret: String((secretInput || {}).value || "").trim(),
+    apiToken: String((tokenInput || {}).value || "").trim(),
+    closeIdle: closeEl ? Boolean(closeEl.checked) : Boolean(SHARDX_SAVED_CFG.close_on_idle),
+    autoProvision: autoEl ? Boolean(autoEl.checked) : Boolean(SHARDX_SAVED_CFG.auto_provision),
+  };
+}
+
+function _hasUnsavedShardxChanges() {
+  const { apiUrl, apiSecret, apiToken, closeIdle, autoProvision } = _readShardxFormState();
+  if (apiSecret || apiToken) return true;
+  const savedUrl = _shardxUrlKey(SHARDX_SAVED_CFG.api_url || "http://127.0.0.1:40325");
+  const curUrl = _shardxUrlKey(apiUrl);
+  if (curUrl !== savedUrl) return true;
+  if (closeIdle !== Boolean(SHARDX_SAVED_CFG.close_on_idle)) return true;
+  if (autoProvision !== Boolean(SHARDX_SAVED_CFG.auto_provision)) return true;
+  return false;
+}
+
+function _applyShardxConfigUI(cfg) {
+  const next = {
+    api_url: (cfg && cfg.api_url) || "http://127.0.0.1:40325",
+    api_token_set: Boolean(cfg && cfg.api_token_set),
+    api_secret_set: Boolean(cfg && cfg.api_secret_set),
+    api_token_saved: Boolean(cfg && (cfg.api_token_saved ?? cfg.api_token_set)),
+    api_secret_saved: Boolean(cfg && (cfg.api_secret_saved ?? cfg.api_secret_set)),
+    configured: Boolean(cfg && cfg.configured),
+    launcher_detected: Boolean(cfg && cfg.launcher_detected),
+    launcher_api_enabled: !cfg || cfg.launcher_api_enabled !== false,
+    launcher_settings_path: String((cfg && cfg.launcher_settings_path) || ""),
+    close_on_idle: !cfg || cfg.close_on_idle !== false,
+    auto_provision: !cfg || cfg.auto_provision !== false,
+  };
+  SHARDX_SAVED_CFG = next;
+
+  const urlInput = $("shardx-api-url");
+  if (urlInput) urlInput.value = next.api_url;
+
+  const secretInput = $("shardx-api-secret");
+  if (secretInput) {
+    secretInput.value = "";
+    secretInput.type = "password";
+    secretInput.placeholder = next.api_secret_set
+      ? (next.api_secret_saved ? "已保存 API Secret（留空保持不变）" : "已自动检测 Launcher API Secret（留空保持不变）")
+      : "在 ShardBrowser「设置 → 自动化 API」中启用并复制的 Secret";
+  }
+  const secretEye = $("shardx-secret-eye");
+  if (secretEye) {
+    secretEye.setAttribute("aria-pressed", "false");
+    secretEye.setAttribute("aria-label", "显示 API Secret");
+    secretEye.innerHTML = ic("i-eye");
+  }
+  const secretBadge = $("shardx-secret-badge");
+  if (secretBadge) secretBadge.hidden = !next.api_secret_saved;
+  const secretClear = $("shardx-clear-secret-btn");
+  if (secretClear) secretClear.hidden = !next.api_secret_saved;
+
+  const tokenInput = $("shardx-api-token");
+  if (tokenInput) {
+    tokenInput.value = "";
+    tokenInput.type = "password";
+    tokenInput.placeholder = next.api_token_set
+      ? "已保存 Bearer Token（留空保持不变）"
+      : "可选 Bearer Token（与 Secret 二选一或同时填写）";
+  }
+  const tokenEye = $("shardx-token-eye");
+  if (tokenEye) {
+    tokenEye.setAttribute("aria-pressed", "false");
+    tokenEye.setAttribute("aria-label", "显示 API Token");
+    tokenEye.innerHTML = ic("i-eye");
+  }
+  const tokenBadge = $("shardx-token-badge");
+  if (tokenBadge) tokenBadge.hidden = !next.api_token_saved;
+  const tokenClear = $("shardx-clear-token-btn");
+  if (tokenClear) tokenClear.hidden = !next.api_token_saved;
+
+  const closeIdle = $("shardx-close-idle");
+  if (closeIdle) closeIdle.checked = next.close_on_idle;
+  const autoProvision = $("shardx-auto-provision");
+  if (autoProvision) autoProvision.checked = next.auto_provision;
+
+  const hint = $("shardx-detect-hint");
+  if (hint) {
+    const path = next.launcher_settings_path ? `（${next.launcher_settings_path}）` : "";
+    if (next.launcher_detected) {
+      hint.textContent = `已自动检测本机 ShardBrowser 自动化 API${path}，密钥来自 Launcher 设置；接口地址与密钥可留空自动探测。`;
+    } else if (!next.launcher_api_enabled && next.launcher_settings_path) {
+      hint.textContent = `已发现 ShardBrowser 配置文件${path}，但自动化 API 尚未启用；请在 ShardBrowser「设置 → 自动化 API」中启用。`;
+    } else {
+      hint.textContent = "未自动检测到本机 ShardBrowser 配置；请先在 ShardBrowser「设置 → 自动化 API」中启用，或手动填写接口地址与 API Secret / Token。";
+    }
+  }
+
+  const pill = $("shardx-status-pill");
+  if (pill) {
+    pill.className = `pill ${next.configured ? "active bare" : "bare"}`;
+    pill.textContent = next.configured ? (next.launcher_detected ? "已自动检测" : "已配置") : "未配置";
+  }
+}
+
+async function _persistShardxConfig({ clearApiSecret = false, clearApiToken = false } = {}) {
+  const { apiUrl, apiSecret, apiToken, closeIdle, autoProvision } = _readShardxFormState();
+  const res = await api("/api/external-browsers/shardx/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      api_url: apiUrl || "",
+      api_secret: clearApiSecret ? null : (apiSecret || null),
+      api_token: clearApiToken ? null : (apiToken || null),
+      clear_api_secret: Boolean(clearApiSecret),
+      clear_api_token: Boolean(clearApiToken),
+      close_on_idle: closeIdle,
+      auto_provision: autoProvision,
+    }),
+  });
+  _applyShardxConfigUI(res.config || {
+    api_url: apiUrl || SHARDX_SAVED_CFG.api_url,
+    api_token_set: clearApiToken ? false : (Boolean(apiToken) || SHARDX_SAVED_CFG.api_token_set),
+    api_secret_set: clearApiSecret ? false : (Boolean(apiSecret) || SHARDX_SAVED_CFG.api_secret_set),
+    configured: SHARDX_SAVED_CFG.configured,
+    launcher_detected: SHARDX_SAVED_CFG.launcher_detected,
+    launcher_api_enabled: SHARDX_SAVED_CFG.launcher_api_enabled,
+    launcher_settings_path: SHARDX_SAVED_CFG.launcher_settings_path,
+    close_on_idle: closeIdle,
+    auto_provision: autoProvision,
+  });
+  return res;
+}
+
+async function refreshShardxPanel() {
+  const urlInput = $("shardx-api-url");
+  if (!urlInput) return;
+  try {
+    const cfg = await api("/api/external-browsers/shardx/config");
+    _applyShardxConfigUI(cfg);
+  } catch (e) {
+    // 忽略初始化读取失败，保持默认值
+  }
+}
+
+async function saveShardxConfig({ silent = false } = {}) {
+  const button = silent ? null : evtBtn();
+  const run = async () => {
+    try {
+      await _persistShardxConfig();
+      if (!silent) toast("ShardBrowser 配置已保存", "ok");
+    } catch (e) {
+      toast("保存失败：" + e.message, "err");
+    }
+  };
+  if (button) await withBusy(button, "保存中", run);
+  else await run();
+}
+
+async function clearShardxApiSecret() {
+  const button = evtBtn();
+  await withBusy(button, "清除中", async () => {
+    try {
+      await _persistShardxConfig({ clearApiSecret: true });
+      toast("已清除保存的 ShardBrowser API Secret", "info");
+    } catch (e) {
+      toast("清除失败：" + e.message, "err");
+    }
+  });
+}
+
+async function clearShardxApiToken() {
+  const button = evtBtn();
+  await withBusy(button, "清除中", async () => {
+    try {
+      await _persistShardxConfig({ clearApiToken: true });
+      toast("已清除保存的 ShardBrowser API Token", "info");
+    } catch (e) {
+      toast("清除失败：" + e.message, "err");
+    }
+  });
+}
+
+async function testShardxConnection() {
+  const button = evtBtn();
+  const pill = $("shardx-status-pill");
+  const { apiUrl, apiSecret, apiToken } = _readShardxFormState();
+  const hadUnsaved = _hasUnsavedShardxChanges();
+  await withBusy(button, "检测中", async () => {
+    try {
+      const res = await api("/api/external-browsers/shardx/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          api_url: apiUrl || null,
+          api_secret: apiSecret || null,
+          api_token: apiToken || null,
+        }),
+      });
+      let autoSaved = false;
+      if (hadUnsaved) {
+        try {
+          await _persistShardxConfig();
+          autoSaved = true;
+        } catch (_) {}
+      }
+      if (pill) {
+        pill.className = "pill active";
+        pill.textContent = "已连接";
+      }
+      const detail = `配置 ${Number(res.profile_count || 0)} · 运行 ${Number(res.running_count || 0)} · 代理 ${Number(res.proxy_count || 0)}`;
+      toast(
+        autoSaved
+          ? `ShardBrowser 连接通过，已自动保存配置（${detail}）`
+          : `${res.message || "ShardBrowser Local API 连接正常"}（${detail}）`,
+        "ok",
+        5500,
+      );
+    } catch (e) {
+      if (pill) {
+        pill.className = "pill invalid";
+        pill.textContent = "未连接";
+      }
+      toast("检测失败：" + e.message, "err", 8000);
+    }
+  });
+}
+
+function renderShardxProfiles() {
+  const table = $("shardx-profiles-table");
+  if (!table) return;
+  const query = String(($("shardx-profile-search") || {}).value || "").trim().toLowerCase();
+  const rows = SHARDX_PROFILES
+    .map(item => ({ item, meta: shardxProfileDisplay(item) }))
+    .filter(({ item, meta }) => {
+      if (!query) return true;
+      const boundHay = (item.bound_accounts || [])
+        .map(b => `${b.platform || ""} ${b.nickname || ""}`).join(" ");
+      return `${meta.searchHay} ${boundHay.toLowerCase()}`.includes(query);
+    });
+  table.querySelector("tbody").innerHTML = rows.map(({ item, meta }) => {
+    const boundHtml = (item.bound_accounts || []).map(
+      b => `<span class="pill active" style="margin-right:4px">${esc((typeof PF_NAME !== "undefined" && PF_NAME[b.platform]) || b.platform)} · ${esc(b.nickname)}</span>`
+    ).join("");
+    const safeId = esc(meta.pid);
+    return `<tr>
+      <td>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <b>${esc(meta.title)}</b>
+          <code style="font-size:11px" title="${safeId}">${esc(meta.shortId)}</code>
+        </div>
+        ${meta.notes && meta.notes !== meta.title ? `<div class="mut" style="font-size:11px;margin-top:2px">${esc(meta.notes)}</div>` : ""}
+        ${boundHtml ? `<div style="margin-top:4px">${boundHtml}</div>` : ""}
+      </td>
+      <td>
+        <span class="pill ${meta.running ? "active" : "bare"}">${meta.running ? "运行中" : "未运行"}</span>
+        <span class="pill ${meta.proxyBound ? "active bare" : "bare"}">${meta.proxyBound ? "已绑定代理" : "未绑定代理"}</span>
+        <div class="mut" style="font-size:11px;margin-top:3px">${esc(meta.folder || "CreatorHub / 默认分组")}</div>
+      </td>
+      <td class="acttd">
+        <button type="button" class="ghost sm" data-shx-copy="${safeId}" onclick="copyShardxProfileId(this.dataset.shxCopy)" title="复制 ShardBrowser 配置 ID">${ic("i-link")}复制 ID</button>
+      </td>
+    </tr>`;
+  }).join("") || empty(3, "未匹配到 ShardBrowser 配置", "i-inbox", "请确认 ShardBrowser 已启动并创建配置，或清空搜索词");
+}
+
+async function copyShardxProfileId(profileId) {
+  const text = String(profileId || "").trim();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("已复制 ShardBrowser 配置 ID", "ok");
+  } catch (e) {
+    toast("复制失败，请手动复制配置 ID：" + text, "info", 6000);
+  }
+}
+
+async function loadShardxProfiles({ silent = false } = {}) {
+  const button = silent ? null : evtBtn();
+  const wrap = $("shardx-profiles-wrap");
+  const pill = $("shardx-status-pill");
+  const run = async () => {
+    try {
+      if (!silent && _hasUnsavedShardxChanges()) {
+        await _persistShardxConfig();
+      }
+      const res = await api("/api/external-browsers/shardx/profiles");
+      SHARDX_PROFILES = res.profiles || [];
+      if (wrap) wrap.hidden = false;
+      if (pill) {
+        pill.className = "pill active";
+        pill.textContent = `已连接 · ${SHARDX_PROFILES.length} 个配置`;
+      }
+      renderShardxProfiles();
+      if (!silent) toast(`已读取 ${SHARDX_PROFILES.length} 个 ShardBrowser 配置`, "ok");
+    } catch (e) {
+      if (pill) {
+        pill.className = "pill invalid";
+        pill.textContent = "连接失败";
+      }
+      if (!silent) toast("拉取 ShardBrowser 配置失败：" + e.message, "err", 8000);
+    }
+  };
+  if (button) await withBusy(button, "拉取中", run);
+  else await run();
+}
+
 async function refreshBrowserRuntimes() {
   refreshAdspowerPanel();
+  refreshShardxPanel();
   const table = $("runtime-table");
   if (!table) return;
   try {
@@ -9383,8 +10032,14 @@ function uiFingerprintEditor(account, fp, options = {}) {
 async function manageFingerprint(id) {
   const account = findAnyAccount(id);
   if (!account) return;
-  if (account.browser_backend === "adspower") {
-    toast("该账号已绑定 AdsPower 独立环境，硬件指纹与 WebRTC 由 AdsPower 内核托管，请在 AdsPower 客户端中修改环境配置", "info", 6000);
+  if (account.browser_backend === "adspower" || account.browser_backend === "shardx") {
+    const isShardx = account.browser_backend === "shardx";
+    toast(
+      isShardx
+        ? "该账号已绑定 ShardBrowser 配置，硬件指纹与 WebRTC 由 ShardBrowser 内核托管，请在 ShardBrowser 客户端中修改配置"
+        : "该账号已绑定 AdsPower 独立环境，硬件指纹与 WebRTC 由 AdsPower 内核托管，请在 AdsPower 客户端中修改环境配置",
+      "info", 6000
+    );
     return;
   }
   let current;
@@ -20791,16 +21446,18 @@ async function scanWatch(id) {
     if (r && r.async && r.queued) {
       queuedBg = true;
       if (r.task_key) _WATCHED_COMMENT_SCANS.add(r.task_key);
+      const extLabel = r.is_adspower ? "AdsPower" : "ShardBrowser";
+      const isExternalBrowser = Boolean(r.is_external_browser || r.is_adspower);
       _syncWatchScanBtnDom("comment", id, {
         status: "running",
-        phase_label: r.is_adspower
-          ? "正在通过 AdsPower 浏览器后台拉取评论区…"
+        phase_label: isExternalBrowser
+          ? `正在通过 ${extLabel} 浏览器后台拉取评论区…`
           : "正在后台拉取评论区…",
       });
       const msg = r.already_running
         ? "该评论监控已在后台抓取中，可在右上角「活动中心」查看实时进度"
-        : r.is_adspower
-          ? "已转入后台通过 AdsPower 浏览器抓取，不影响页面操作（右上角「活动中心」可看进度）"
+        : isExternalBrowser
+          ? `已转入后台通过 ${extLabel} 浏览器抓取，不影响页面操作（右上角「活动中心」可看进度）`
           : "已转入后台抓取评论，可在右上角「活动中心」查看实时进度";
       toast(msg, "info", 4500);
       return;

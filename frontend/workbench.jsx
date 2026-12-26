@@ -74,7 +74,7 @@ for (const key of ["comments", "danmaku"]) {
 
 // Configuration is progressively disclosed; the search/record tools stay first.
 const groupSpecs = {
-  accounts: [["accounts", "账号矩阵"], ["runtime", "浏览器内核"], ["adspower", "AdsPower"], ["proxies", "代理池"]],
+  accounts: [["accounts", "账号矩阵"], ["runtime", "浏览器内核"], ["adspower", "AdsPower"], ["shardx", "ShardBrowser"], ["proxies", "代理池"]],
   settings: [["appearance", "外观与体验"], ["downloads", "下载设置"], ["ai", "AI 文案"], ["transcript", "文案提取"], ["engine", "采集与运行"], ["douyin-cli", "抖音官方 CLI"], ["channels", "视频号微信通道"], ["diagnostics", "日志与诊断"]],
   monitors: [["targets", "监控目标"], ["records", "作品记录"]],
   comments: [["targets", "监控目标"], ["records", "评论记录"]],
@@ -323,7 +323,7 @@ function PublishPreview({ revision, contextVersion }) {
 const readFailures = new Map();
 const latestReads = new Map();
 let readSerial = 0;
-const prefixes = { overview: ["/api/overview", "/api/stats", "/api/task-queue", "/api/matrix/overview"], "media-hub": ["/api/matrix/media-hub", "/api/transcripts"], accounts: ["/api/accounts", "/api/matrix/accounts", "/api/browser-runtimes", "/api/proxies"],
+const prefixes = { overview: ["/api/overview", "/api/stats", "/api/task-queue", "/api/matrix/overview"], "media-hub": ["/api/matrix/media-hub", "/api/transcripts"], accounts: ["/api/accounts", "/api/matrix/accounts", "/api/browser-runtimes", "/api/external-browsers/shardx", "/api/proxies"],
   monitors: ["/api/monitors", "/api/contents"], comments: ["/api/comment-watches", "/api/comments"], danmaku: ["/api/danmaku"],
   collections: ["/api/collections"], queue: ["/api/task-queue"], publish: ["/api/publish", "/api/matrix/publish-batch"], autocomment: ["/api/comment-rules", "/api/comment-tasks"],
   settings: ["/api/settings", "/api/transcripts/settings", "/api/channels/protocol"], notifications: ["/api/notifications", "/api/webhooks"], "risk-control": ["/api/risk"], hub: ["/api/accounts", "/api/hub", "/api/matrix/hub-analytics"], "growth-monitor": ["/api/growth-watches"], "feed-collections": ["/api/feed-tasks", "/api/feed-works"] };

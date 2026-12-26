@@ -23,12 +23,48 @@ DEFAULT_BACKEND = "default"
 LOCAL_BACKEND = "local"
 FINGERPRINT_CHROMIUM_BACKEND = "fingerprint_chromium"
 ADSPOWER_BACKEND = "adspower"
+SHARDX_BACKEND = "shardx"
 ACCOUNT_BROWSER_BACKENDS = {
     DEFAULT_BACKEND,
     LOCAL_BACKEND,
     FINGERPRINT_CHROMIUM_BACKEND,
     ADSPOWER_BACKEND,
+    SHARDX_BACKEND,
 }
+# 外部指纹浏览器：浏览器进程/登录态由外部客户端托管，CreatorHub 只通过 CDP 接管。
+EXTERNAL_BROWSER_BACKENDS = frozenset({ADSPOWER_BACKEND, SHARDX_BACKEND})
+# 代理归属由外部客户端负责的后端（AdsPower）；ShardX 的代理由 CreatorHub 写入 ShardBrowser。
+EXTERNAL_PROXY_BACKENDS = frozenset({ADSPOWER_BACKEND})
+
+
+def is_external_browser_backend(value: object) -> bool:
+    """是否为由外部指纹浏览器托管的运行后端。"""
+    return str(value or "").strip().lower() in EXTERNAL_BROWSER_BACKENDS
+
+
+def resolve_effective_browser_backend(manager: object, target: object) -> str:
+    """解析目标账号的实际浏览器后端名，兼容轻量账号对象与未启动管理器。"""
+    if isinstance(target, str):
+        fallback = target
+    else:
+        fallback = str(getattr(target, "browser_backend", "") or "").strip().lower()
+    resolver = getattr(manager, "effective_browser_backend", None) if manager is not None else None
+    if callable(resolver) and target is not None:
+        try:
+            resolved = str(resolver(target) or "").strip().lower()
+            if resolved:
+                return resolved
+        except Exception:
+            pass
+    return fallback
+
+
+def is_external_browser_target(manager: object, target: object) -> bool:
+    """目标账号实际生效的后端是否为外部指纹浏览器（AdsPower / ShardX）。"""
+    if target is None:
+        return False
+    return is_external_browser_backend(
+        resolve_effective_browser_backend(manager, target))
 WEBRTC_MODES = ("conceal", "disable", "allow")
 
 _BLOCKED_EXTRA_ARG_PREFIXES = {

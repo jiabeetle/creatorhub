@@ -229,9 +229,15 @@ class Identity:
     platform: str = ""
     # fingerprint_chromium 下绑定的具体本地内核；空表示跟随默认内核。
     browser_runtime_id: str = ""
-    # 外部指纹浏览器（AdsPower）绑定的环境 ID 与名称。
+    # 外部指纹浏览器（AdsPower / ShardX）绑定的环境 ID 与名称。
     external_profile_id: str = ""
     external_profile_name: str = ""
+    # ShardX 自动供给元数据（代理绑定、指纹快照、是否本次自动创建）。
+    external_proxy_id: str = ""
+    external_proxy_signature: str = ""
+    external_platform: str = ""
+    external_fingerprint_json: str = ""
+    external_auto_created: bool = False
     # 账号职能角色（publish | crawler | hybrid），用于发布主号隔离策略。
     account_role: str = "hybrid"
     # 扫码页已经观察到的当前用户资料，仅在本次登录内存中传递；不参与指纹签名。
@@ -302,6 +308,14 @@ class Identity:
                 getattr(acc, "external_profile_id", "") or ""),
             external_profile_name=(
                 getattr(acc, "external_profile_name", "") or ""),
+            external_proxy_id=(
+                getattr(acc, "external_proxy_id", "") or ""),
+            external_proxy_signature=(
+                getattr(acc, "external_proxy_signature", "") or ""),
+            external_platform=(
+                getattr(acc, "external_platform", "") or ""),
+            external_fingerprint_json=(
+                getattr(acc, "external_fingerprint_json", "") or ""),
             account_role=(
                 getattr(acc, "account_role", "hybrid") or "hybrid"),
             proxy=acc.proxy or "",

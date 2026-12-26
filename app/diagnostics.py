@@ -91,6 +91,15 @@ def _configured_secrets() -> tuple[str, ...]:
             secrets_list.append(ads_key)
     except Exception:
         pass
+    try:
+        from app.services.shardx_settings import get_shardx_config
+        shardx_cfg = get_shardx_config(app_runtime.cfg)
+        for key in ("api_secret", "api_token"):
+            val = str(shardx_cfg.get(key) or "").strip()
+            if val and len(val) >= 6:
+                secrets_list.append(val)
+    except Exception:
+        pass
     return tuple(secrets_list)
 
 

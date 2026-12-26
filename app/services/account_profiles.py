@@ -12,6 +12,7 @@ from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.browser import fetch_bili_self_profile, fetch_channels_self_profile, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_creator_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_creator_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
+from app.browser.backends import is_external_browser_target
 from app.browser.tiktok_fetcher import fetch_tiktok_self_profile
 from app.db import get_session
 from app.models import AccountStatSnapshot, AccountWork, DouyinAccount, FollowEdge
@@ -45,14 +46,7 @@ def _xhs_browser_reads_enabled(identity_or_account=None) -> bool:
     if app_runtime.cfg.engine.xhs_read_mode == "browser":
         return True
     if identity_or_account is not None:
-        resolver = getattr(app_runtime.browser, "effective_browser_backend", None)
-        if callable(resolver):
-            try:
-                if resolver(identity_or_account) == "adspower":
-                    return True
-            except Exception:
-                pass
-        elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
+        if is_external_browser_target(app_runtime.browser, identity_or_account):
             return True
         if (
             bool(getattr(app_runtime.cfg.engine, "xhs_publish_role_force_browser", True))
@@ -243,21 +237,14 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         tk_seed = (a0.fp_seed or str(a0.id or "creatorhub")) if platform == "tiktok" else ""
         dy_transport = (resolve_transport(app_runtime.cfg, "douyin", "account_profile", a0)
                         if platform == "douyin" else None)
-        is_adspower = str(getattr(a0, "browser_backend", "") or "").strip().lower() == "adspower"
-        if not is_adspower and app_runtime.browser is not None:
-            resolver = getattr(app_runtime.browser, "effective_browser_backend", None)
-            if callable(resolver):
-                try:
-                    is_adspower = resolver(a0) == "adspower"
-                except Exception:
-                    pass
-        # AdsPower 账号的代理与指纹均托管在外部 SunBrowser 进程内（本地 proxy 字段为空），
-        # 必须强制走账号浏览器通道，严禁从本机裸直连发起 Python HTTP 请求导致双端出口 IP 撕裂。
-        adspower_force_browser = bool(is_adspower and not proxy)
+        # 外部指纹浏览器（AdsPower / ShardBrowser）的登录态与指纹均托管在外部进程内，
+        # 必须强制走账号浏览器通道，严禁本机裸直连发起 Python HTTP 请求导致双端出口 IP 撕裂。
+        is_external_browser = is_external_browser_target(app_runtime.browser, a0)
+        external_force_browser = bool(is_external_browser)
         rn_force_browser = (
             platform == "rednote"
             and (
-                adspower_force_browser
+                external_force_browser
                 or (
                     bool(getattr(app_runtime.cfg.engine, "xhs_publish_role_force_browser", True))
                     and str(getattr(a0, "account_role", "") or "").strip().lower() == "publish"
@@ -267,14 +254,14 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         tw_force_browser = (
             platform == "twitter"
             and (
-                is_adspower
+                is_external_browser
                 or (
                     bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
                     and str(getattr(a0, "account_role", "") or "").strip().lower() == "publish"
                 )
             )
         )
-        identity = (None if (not adspower_force_browser and (
+        identity = (None if (not external_force_browser and (
                     (dy_transport and dy_transport["effective_mode"] == "api")
                     or (platform == "bilibili" and str(getattr(app_runtime.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower() == "api")
                     or (platform == "instagram" and str(getattr(app_runtime.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower() == "api")
@@ -568,7 +555,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         elif platform == "tiktok":
             tk_mode = (
                 "browser"
-                if adspower_force_browser
+                if external_force_browser
                 else str(getattr(app_runtime.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
             )
             u, err = None, ""
@@ -647,7 +634,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         elif platform == "bilibili":
             bmode = (
                 "browser"
-                if adspower_force_browser
+                if external_force_browser
                 else str(getattr(app_runtime.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower()
             )
             u, err = None, ""
@@ -805,7 +792,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         elif platform == "instagram":
             imode = (
                 "browser"
-                if adspower_force_browser
+                if external_force_browser
                 else str(getattr(app_runtime.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower()
             )
             u, err = None, ""
@@ -898,7 +885,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         elif platform == "facebook":
             fmode = (
                 "browser"
-                if adspower_force_browser
+                if external_force_browser
                 else str(getattr(app_runtime.cfg.engine, "facebook_read_mode", "hybrid") or "hybrid").lower()
             )
             u, err = None, ""
@@ -935,7 +922,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         elif platform == "youtube":
             ymode = (
                 "browser"
-                if adspower_force_browser
+                if external_force_browser
                 else str(getattr(app_runtime.cfg.engine, "youtube_read_mode", "hybrid") or "hybrid").lower()
             )
             u, err = None, ""
@@ -969,7 +956,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 cookie_refreshed = True
                 keepalive_note = "YouTube 浏览器登录态已同步"
         else:
-            mode = "browser" if adspower_force_browser else dy_transport["effective_mode"]
+            mode = "browser" if external_force_browser else dy_transport["effective_mode"]
             u, err = None, ""
             used_browser = False
             if mode in {"api", "hybrid"}:

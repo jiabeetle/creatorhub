@@ -11,6 +11,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 
 from app import runtime as app_runtime
+from app.browser.backends import is_external_browser_backend
 from app.browser.douyin_auth import douyin_login_prompt_visible
 from app.browser.login_common import _goto_login_page
 from app.db import get_session
@@ -427,10 +428,11 @@ async def open_account_browser(
         await startup_guard.__aenter__()
         startup_entered = True
         ctx = await app_runtime.browser.open_headed(identity)
-        if cookies and app_runtime.browser.effective_browser_backend(identity) != "adspower":
+        if cookies and not is_external_browser_backend(
+                app_runtime.browser.effective_browser_backend(identity)):
             try:
                 # 仅补齐磁盘中缺失的登录 Cookie，绝不用旧数据库快照覆盖浏览器已轮换的新 Cookie；
-                # AdsPower 由外部指纹浏览器托管登录态，不从 DB 回写。
+                # AdsPower / ShardBrowser 由外部指纹浏览器托管登录态，不从 DB 回写。
                 await app_runtime.browser._bridge_identity_cookies(
                     ctx, identity, assume_empty=False, overwrite=False
                 )
@@ -443,7 +445,7 @@ async def open_account_browser(
             check_page = await check_opener(
                 identity, context=ctx, force=True, bring_to_front=True)
             if check_page is None:
-                raise RuntimeError("环境检测仅适用于 Fingerprint Chromium 或 AdsPower 环境")
+                raise RuntimeError("环境检测仅适用于 Fingerprint Chromium、AdsPower 或 ShardBrowser 环境")
             page = check_page
             check_opened = True
         else:

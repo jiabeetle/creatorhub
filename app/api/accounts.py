@@ -18,7 +18,7 @@ from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.account_lifecycle import active_account_task, retire_account_tasks
-from app.browser.backends import ACCOUNT_BROWSER_BACKENDS, LOCAL_BACKEND, fingerprint_seed_u32
+from app.browser.backends import ACCOUNT_BROWSER_BACKENDS, EXTERNAL_PROXY_BACKENDS, LOCAL_BACKEND, fingerprint_seed_u32
 from app.browser.identity import resolve_effective_fingerprint_traits
 from app.browser.ip_fingerprint import derive_ip_fingerprint
 from app.db import get_session
@@ -242,7 +242,7 @@ async def list_accounts(platform: str | None = None):
                 ),
                 "proxy_warnings": (
                     []
-                    if str(a.browser_backend or "").strip().lower() == "adspower"
+                    if str(a.browser_backend or "").strip().lower() in EXTERNAL_PROXY_BACKENDS
                     else inspect_account_proxy_risk(
                         s,
                         platform=a.platform,
@@ -265,6 +265,8 @@ async def list_accounts(platform: str | None = None):
                 "browser_runtime_id": a.browser_runtime_id,
                 "external_profile_id": a.external_profile_id or "",
                 "external_profile_name": a.external_profile_name or "",
+                "external_proxy_id": a.external_proxy_id or "",
+                "external_platform": a.external_platform or "",
                 "fingerprint_id": (a.fp_seed or "")[:12],
                 "fingerprint_ip": a.fp_source_ip,
                 "fingerprint_country": a.fp_country,
@@ -391,6 +393,8 @@ def _account_fingerprint_payload(account: DouyinAccount) -> dict:
         "browser_runtime_id": account.browser_runtime_id,
         "external_profile_id": account.external_profile_id or "",
         "external_profile_name": account.external_profile_name or "",
+        "external_proxy_id": account.external_proxy_id or "",
+        "external_platform": account.external_platform or "",
         "exit_ip": account.exit_ip,
         "ip_matches_exit": bool(
             account.fp_source_ip and account.exit_ip
@@ -553,19 +557,26 @@ async def set_account_browser_backend(
         account = session.get(DouyinAccount, account_id)
         if account is None:
             raise HTTPException(404, "账号不存在")
-        if requested == "adspower":
+        same_backend = str(account.browser_backend or "").strip().lower() == requested
+        if requested == "shardx":
+            # ShardBrowser 默认由 CreatorHub 自动创建/维护配置；接口仍允许显式绑定已有配置 ID。
+            if not external_profile_id and same_backend:
+                external_profile_id = str(account.external_profile_id or "").strip()
+                external_profile_name = str(account.external_profile_name or "").strip()
+        if requested in {"adspower", "shardx"} and external_profile_id:
             conflict = session.exec(
                 select(DouyinAccount).where(
                     DouyinAccount.id != account_id,
                     DouyinAccount.platform == account.platform,
-                    DouyinAccount.browser_backend == "adspower",
+                    DouyinAccount.browser_backend == requested,
                     DouyinAccount.external_profile_id == external_profile_id,
                 )
             ).first()
             if conflict is not None:
+                label = "AdsPower 环境" if requested == "adspower" else "ShardBrowser 配置"
                 raise HTTPException(
                     409,
-                    f"AdsPower 环境 {external_profile_name or external_profile_id} 已绑定给同平台账号「{conflict.nickname or conflict.id}」，请为每个同平台账号使用独立环境防关联",
+                    f"{label} {external_profile_name or external_profile_id} 已绑定给同平台账号「{conflict.nickname or conflict.id}」，请为每个同平台账号使用独立环境防关联",
                 )
 
     # A user-held headed context owns the same profile and must be released
@@ -581,13 +592,39 @@ async def set_account_browser_backend(
         account = session.get(DouyinAccount, account_id)
         if account is None:  # pragma: no cover - guarded above; handles races
             raise HTTPException(404, "账号不存在")
+        same_backend = str(account.browser_backend or "").strip().lower() == requested
+        previous_external_id = str(account.external_profile_id or "").strip()
         account.browser_backend = requested
         account.browser_runtime_id = (
             runtime_id if requested == "fingerprint_chromium" else "")
-        account.external_profile_id = (
-            external_profile_id if requested == "adspower" else "")
-        account.external_profile_name = (
-            external_profile_name if requested == "adspower" else "")
+        if requested == "adspower":
+            account.external_profile_id = external_profile_id
+            account.external_profile_name = external_profile_name
+        elif requested == "shardx":
+            if external_profile_id:
+                account.external_profile_id = external_profile_id
+                account.external_profile_name = external_profile_name
+            elif same_backend:
+                account.external_profile_id = account.external_profile_id or ""
+            else:
+                account.external_profile_id = ""
+                account.external_profile_name = ""
+            # 切换到新的 ShardX 配置时清空旧的自动供给绑定元数据；保持同一配置则保留。
+            if not same_backend or (
+                external_profile_id and external_profile_id != previous_external_id
+            ):
+                account.external_proxy_id = ""
+                account.external_proxy_signature = ""
+                account.external_platform = ""
+                account.external_fingerprint_json = ""
+        else:
+            account.external_profile_id = ""
+            account.external_profile_name = ""
+        if requested != "shardx":
+            account.external_proxy_id = ""
+            account.external_proxy_signature = ""
+            account.external_platform = ""
+            account.external_fingerprint_json = ""
         session.add(account)
         session.commit()
         session.refresh(account)
@@ -601,6 +638,8 @@ async def set_account_browser_backend(
         "browser_runtime_id": identity.browser_runtime_id,
         "external_profile_id": identity.external_profile_id,
         "external_profile_name": identity.external_profile_name,
+        "external_proxy_id": identity.external_proxy_id,
+        "external_platform": identity.external_platform,
         "effective_backend": status["name"],
         "environment": environment,
     }

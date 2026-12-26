@@ -141,13 +141,18 @@ class DouyinAccount(SQLModel, table=True):
     write_paused_until: Optional[datetime] = None  # 平台风控后暂停自动写操作
     write_pause_reason: str = ""                    # 最近一次暂停原因
     identity_mode: str = "legacy"                  # legacy=保留存量画像 | native=浏览器原生画像
-    # default=跟随全局；local=现有 Patchright/CDP；fingerprint_chromium=开源内核；adspower=外部 AdsPower 指纹浏览器。
+    # default=跟随全局；local=现有 Patchright/CDP；fingerprint_chromium=开源内核；adspower=外部 AdsPower 指纹浏览器；shardx=外部 ShardBrowser(ShardX)。
     browser_backend: str = "default"
     # fingerprint_chromium 下绑定的具体内核运行时；空=跟随默认内核。
     browser_runtime_id: str = ""
-    # 外部指纹浏览器（AdsPower）绑定的环境 ID 与备注名。
+    # 外部指纹浏览器（AdsPower / ShardX）绑定的环境 ID 与备注名。
     external_profile_id: str = ""
     external_profile_name: str = ""
+    # ShardX 自动供给的绑定元数据：代理 ID、代理签名（变更时自动重绑）、目标平台与生成时的指纹 JSON（配置丢失后可恢复）。
+    external_proxy_id: str = ""
+    external_proxy_signature: str = ""
+    external_platform: str = ""
+    external_fingerprint_json: str = ""
     # ── 矩阵组织、职能角色与展示排序 ──
     alias: str = ""                                     # 内部备注名(优先展示/搜索)
     group_name: str = Field(default="", index=True)     # 跨平台矩阵组 / 业务分组名
